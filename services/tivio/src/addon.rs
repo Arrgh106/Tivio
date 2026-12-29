@@ -389,13 +389,15 @@ async fn serve_meta(state: &AppState) -> bool {
 }
 
 /// `meta` of a movie or series (`tt…`, `tmdb:…`, for a series also
-/// `tvdb:…`) for a valid key; 404 without details for anything else:
-/// Root's switch off, another type, an unusable id, an unknown key or
-/// locked account, and for a series a TVDB failure or the time limit
-/// ([`crate::series_meta`]; without TVDB access or for a series TVDB does
-/// not know, TMDB's list, see [`crate::series_meta_tmdb`]), for a movie or
-/// TMDB's list a title TMDB does not know or a TMDB failure without a last
-/// good state ([`crate::movie_meta`]).
+/// `tvdb:…`) for a valid key. 503 with `Retry-After` when the details are
+/// unavailable for now: for a series a TVDB failure or the time limit
+/// ([`crate::series_meta`], the lookup goes on in the background), for a
+/// movie or TMDB's list a TMDB failure, each without a last good state
+/// ([`crate::movie_meta`], [`crate::series_meta_tmdb`]). 404 without
+/// details for anything else: Root's switch off, another type, an unusable
+/// id, an unknown key or locked account, no access, a title TVDB and TMDB
+/// do not know (without TVDB access or for a series TVDB does not know,
+/// TMDB's list).
 async fn meta(
     State(state): State<AppState>,
     Path((key, kind, id)): Path<(String, String, String)>,
@@ -428,25 +430,51 @@ async fn meta(
     let Some(profile) = profile else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    // `available` counts only the sources of this key's profile.
+    // `available` counts only the sources of this key's profile. The error
+    // with whether it is "unavailable" (TVDB or TMDB failed or too slow).
     let built = match &series {
         Some(series) => crate::series_meta::build(&state, series, profile)
             .await
-            .map_err(|e| e.to_string()),
+            .map_err(|e| {
+                (
+                    e == crate::series_meta::MetaError::Unavailable,
+                    e.to_string(),
+                )
+            }),
         None => {
             crate::movie_meta::build(&state, id, profile, device_address(&state, &headers, peer))
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| {
+                    (
+                        e == crate::movie_meta::MetaError::Unavailable,
+                        e.to_string(),
+                    )
+                })
         }
     };
     match built {
         Ok(meta) => Json(meta).into_response(),
-        Err(e) => {
+        Err((true, e)) => {
+            tracing::info!(kind = %kind, id = %id, error = %e, "Add-on: keine Meta, 503");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(
+                    header::RETRY_AFTER,
+                    HeaderValue::from_static(META_RETRY_AFTER),
+                )],
+            )
+                .into_response()
+        }
+        Err((false, e)) => {
             tracing::debug!(error = %e, "Add-on: keine Meta");
             StatusCode::NOT_FOUND.into_response()
         }
     }
 }
+
+/// `Retry-After` (seconds) of a `meta` that is unavailable for now: the
+/// lookup goes on in the background ([`crate::series_meta`]).
+const META_RETRY_AFTER: &str = "5";
 
 async fn stream(
     State(state): State<AppState>,

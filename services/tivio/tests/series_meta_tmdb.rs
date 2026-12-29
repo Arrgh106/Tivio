@@ -345,6 +345,13 @@ async fn setup(
         .execute(&pool)
         .await
         .unwrap();
+    // A mapping another test binary stored for these IMDb ids (another TMDB
+    // id than this TMDB mock knows) must not lead the tests elsewhere.
+    sqlx::query("DELETE FROM tivio.tmdb_ids WHERE kind = 'series' AND imdb = ANY($1)")
+        .bind([SG1_IMDB, LOCAL_IMDB])
+        .execute(&pool)
+        .await
+        .unwrap();
     tivio::series_order::forget(SG1);
     tivio::series_meta::forget_all();
     set_tvdb_key(&pool, None).await;
@@ -594,7 +601,7 @@ async fn tmdb_series_with_tvdb_uses_tvdb_list() {
 
 /// A `tt…` series TVDB's remote-id search does not find, but TMDB names its
 /// TVDB id: TVDB's list (by that id), not TMDB's. TMDB failing on that way
-/// (the IMDb lookup or `external_ids`) is no answer: 404, no TMDB list.
+/// (the IMDb lookup or `external_ids`) is no answer: 503, no TMDB list.
 #[tokio::test]
 async fn imdb_series_found_through_tmdb_tvdb_id() {
     let _lock = LOCK.lock().await;
@@ -688,8 +695,16 @@ async fn imdb_series_found_through_tmdb_tvdb_id() {
         body["meta"]["behaviorHints"]["tivio"]["attribution"],
         "Daten von TheTVDB.com"
     );
-    assert_eq!(failed_ids, StatusCode::NOT_FOUND, "{failed_ids_body}");
-    assert_eq!(failed_find, StatusCode::NOT_FOUND, "{failed_find_body}");
+    assert_eq!(
+        failed_ids,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{failed_ids_body}"
+    );
+    assert_eq!(
+        failed_find,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{failed_find_body}"
+    );
 }
 
 /// A stream by TMDB episode id: with TVDB the episode maps by its air date
@@ -779,8 +794,8 @@ async fn tmdb_failure_serves_last_good_list() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(stale_status, StatusCode::OK);
     assert_eq!(video_ids(&stale), video_ids(&body));
-    // Nothing good yet: 404, never 5xx.
-    assert_eq!(other_status, StatusCode::NOT_FOUND);
+    // Nothing good yet: TMDB failing is no "not found", 503 (try again).
+    assert_eq!(other_status, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 /// The central TMDB key becomes invalid (401) once the day is over: the
@@ -805,13 +820,13 @@ async fn tmdb_bad_key_serves_last_good_list() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(stale_status, StatusCode::OK, "{stale}");
     assert_eq!(video_ids(&stale), video_ids(&body));
-    // Nothing good yet: 404, never 5xx.
+    // Nothing good yet and the key rejected: 404 (no TMDB access).
     assert_eq!(other_status, StatusCode::NOT_FOUND);
 }
 
 /// The database failing while Tivio reads its TVDB access is no "no TVDB
 /// access": no TMDB list (its ids would flip back to TVDB's later), the
-/// meta is unavailable (404) and TMDB is not asked.
+/// meta is unavailable (503) and TMDB is not asked.
 #[tokio::test]
 async fn tvdb_access_db_error_is_no_tmdb_list() {
     let _lock = LOCK.lock().await;
@@ -882,8 +897,9 @@ async fn tvdb_failing(remote: u16, info: u16, delay: std::time::Duration) -> Moc
 }
 
 /// TVDB failing (an error status, too slow) is no "TVDB does not know the
-/// series": no TMDB list (its ids would flip back to TVDB's later), 404 as
-/// in Teil B. Likewise TMDB failing on a `tmdb:` series' TVDB id.
+/// series": no TMDB list (its ids would flip back to TVDB's later), 503
+/// (Teil B's 404 before). Likewise TMDB failing on a `tmdb:` series' TVDB
+/// id.
 #[tokio::test]
 async fn tvdb_failure_is_no_tmdb_list() {
     let _lock = LOCK.lock().await;
@@ -921,8 +937,12 @@ async fn tvdb_failure_is_no_tmdb_list() {
         let (status, body) = meta(&s.app, &s.key, SG1_IMDB).await;
         let (by_tmdb, by_tmdb_body) = meta(&s.app, &s.key, "tmdb:4630").await;
         set_tvdb_key(&s.pool, None).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{case}: {body}");
-        assert_eq!(by_tmdb, StatusCode::NOT_FOUND, "{case}: {by_tmdb_body}");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{case}: {body}");
+        assert_eq!(
+            by_tmdb,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{case}: {by_tmdb_body}"
+        );
     }
 }
 
@@ -1246,7 +1266,7 @@ async fn imdb_series_remote_id_wins_over_stored_mapping() {
 }
 
 /// TVDB's remote-id search fails and no other way finds a TVDB series
-/// (no stored mapping, TMDB names no TVDB id): no answer (404), never
+/// (no stored mapping, TMDB names no TVDB id): no answer (503), never
 /// TMDB's list, although TMDB has one (the ids must not flip).
 #[tokio::test]
 async fn imdb_series_remote_id_failure_without_tvdb_is_no_tmdb_list() {
@@ -1297,5 +1317,219 @@ async fn imdb_series_remote_id_failure_without_tvdb_is_no_tmdb_list() {
     set_tvdb_key(&s.pool, Some("tvdb-key")).await;
     let (status, body) = meta(&s.app, &s.key, "tt0203263").await;
     set_tvdb_key(&s.pool, None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+}
+
+// --- Stored mappings used early, dead ends skipped (Zeitlimit Teil 3/4) ----
+
+/// Stores the mapping a catalog would have stored: series `tmdb` with IMDb
+/// id `imdb` and TVDB id `tvdb`, checked now or (`stale`) 31 days ago, so
+/// TMDB is asked again for it.
+async fn store_mapping(pool: &PgPool, tmdb: u64, imdb: &str, tvdb: Option<u64>, stale: bool) {
+    sqlx::query("DELETE FROM tivio.tmdb_ids WHERE kind = 'series' AND (tmdb = $1 OR imdb = $2)")
+        .bind(tmdb as i64)
+        .bind(imdb)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO tivio.tmdb_ids (kind, tmdb, imdb, tvdb, checked_at)
+         VALUES ('series', $1, $2, $3,
+                 CASE WHEN $4 THEN now() - interval '31 days' ELSE now() END)",
+    )
+    .bind(tmdb as i64)
+    .bind(imdb)
+    .bind(tvdb.map(|t| t as i64))
+    .bind(stale)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// How often `server` was asked for `wanted`.
+async fn asked(server: &MockServer, wanted: &str) -> usize {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == wanted)
+        .count()
+}
+
+/// TVDB's remote-id search is slow (3 s): the stored mapping names the
+/// TVDB series, so its list comes well within the budget, without waiting
+/// for the search, with the same episode ids the search would give.
+#[tokio::test]
+async fn imdb_series_slow_remote_id_uses_stored_tvdb() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    Mock::given(method("GET"))
+        .and(path("/search/remoteid/tt0203264"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data": [{"series": {"id": SG1}}]}))
+                .set_delay(std::time::Duration::from_secs(3)),
+        )
+        .mount(&tvdb)
+        .await;
+    let x = xtream(27346, 1).await;
+    let Some(s) = setup(
+        "imdb_series_slow_remote_id_uses_stored_tvdb",
+        &tvdb,
+        &tmdb,
+        &x,
+        None,
+    )
+    .await
+    else {
+        return;
+    };
+    store_mapping(&s.pool, 27346, "tt0203264", Some(SG1), false).await;
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let started = std::time::Instant::now();
+    let (status, body) = meta(&s.app, &s.key, "tt0203264").await;
+    let took = started.elapsed();
+    set_tvdb_key(&s.pool, None).await;
+    tivio::series_order::forget(SG1);
+    forget_tmdb_ids(&s.pool, &[27346]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        took < std::time::Duration::from_millis(2500),
+        "took {took:?}"
+    );
+    assert_eq!(
+        video_ids(&body),
+        [
+            "tt0203264:tvdb:85750",
+            "tt0203264:tvdb:85751",
+            "tt0203264:tvdb:85752",
+            "tt0203264:tvdb:85753"
+        ]
+    );
+}
+
+/// The stored mapping names a TMDB series TMDB no longer knows (404, no
+/// TVDB id stored): TMDB's IMDb lookup (`/3/find`) is the next way, its
+/// series' TVDB id gives TVDB's list.
+#[tokio::test]
+async fn imdb_series_stored_tmdb_unknown_asks_find() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    Mock::given(method("GET"))
+        .and(path("/search/remoteid/tt0203265"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+        .mount(&tvdb)
+        .await;
+    // 27349 is unknown to TMDB (no mock: 404).
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0203265"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"tv_results": [{"id": 27350}], "movie_results": []})),
+        )
+        .mount(&tmdb)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/3/tv/27350/external_ids"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"imdb_id": "tt0203265", "tvdb_id": SG1})),
+        )
+        .mount(&tmdb)
+        .await;
+    let x = xtream(27350, 1).await;
+    let Some(s) = setup(
+        "imdb_series_stored_tmdb_unknown_asks_find",
+        &tvdb,
+        &tmdb,
+        &x,
+        None,
+    )
+    .await
+    else {
+        return;
+    };
+    forget_tmdb_ids(&s.pool, &[27350]).await;
+    store_mapping(&s.pool, 27349, "tt0203265", None, true).await;
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let (status, body) = meta(&s.app, &s.key, "tt0203265").await;
+    set_tvdb_key(&s.pool, None).await;
+    tivio::series_order::forget(SG1);
+    forget_tmdb_ids(&s.pool, &[27349, 27350]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(asked(&tmdb, "/3/find/tt0203265").await >= 1);
+    assert_eq!(video_ids(&body)[0], "tt0203265:tvdb:85750");
+}
+
+/// Without TVDB: the stored mapping names a TMDB series TMDB does not know
+/// (404 for its details); TMDB's IMDb lookup names the series, whose list
+/// is served.
+#[tokio::test]
+async fn tmdb_list_stored_tmdb_unknown_asks_find() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    Mock::given(method("GET"))
+        .and(path("/3/find/tt0203266"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"tv_results": [{"id": 27348}], "movie_results": []})),
+        )
+        .mount(&tmdb)
+        .await;
+    series(
+        &tmdb,
+        27348,
+        json!({"name": "Gefunden", "external_ids": {"imdb_id": "tt0203266", "tvdb_id": null}}),
+        json!([{"id": 273481, "season_number": 1, "episode_number": 1, "name": "Eins",
+                "air_date": "2020-01-01"}]),
+    )
+    .await;
+    let x = xtream(27348, 1).await;
+    let Some(s) = setup(
+        "tmdb_list_stored_tmdb_unknown_asks_find",
+        &tvdb,
+        &tmdb,
+        &x,
+        None,
+    )
+    .await
+    else {
+        return;
+    };
+    store_mapping(&s.pool, 27347, "tt0203266", None, false).await;
+    let (status, body) = meta(&s.app, &s.key, "tt0203266").await;
+    forget_tmdb_ids(&s.pool, &[27347, 27348]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(asked(&tmdb, "/3/find/tt0203266").await, 1);
+    assert_eq!(video_ids(&body), ["tt0203266:tmdb:273481"]);
+}
+
+/// The database failing while TMDB's key is read is no "no key" (404 for a
+/// series TMDB has): unavailable (503).
+#[tokio::test]
+async fn tmdb_key_db_error_is_unavailable() {
+    let _lock = LOCK.lock().await;
+    let Some(url) = common::db_url("tmdb_key_db_error_is_unavailable") else {
+        return;
+    };
+    tivio::series_meta::forget_all();
+    let mut state = common::state(&url, "http://127.0.0.1:9").await;
+    // No `TMDB_API_KEY`: only Root's key, which cannot be read.
+    state.tmdb = Arc::new(tivio::tmdb::Tmdb::with_base_url(
+        None,
+        "http://127.0.0.1:9/".parse().unwrap(),
+        tivio::net::NetPolicy::AllowPrivate,
+    ));
+    state.db.close().await;
+    let profile = ProfileRef {
+        user_id: uuid::Uuid::new_v4(),
+        profile_index: 1,
+    };
+    let key = tivio::series_meta::SeriesKey::parse("tmdb:999004").unwrap();
+    let result = tivio::series_meta_tmdb::build(&state, &key, profile).await;
+    assert_eq!(
+        result.err(),
+        Some(tivio::series_meta::MetaError::Unavailable)
+    );
 }

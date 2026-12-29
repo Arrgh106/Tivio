@@ -45,11 +45,18 @@ eine App muss mit beidem zurechtkommen.
 Schlüssel ergibt 404 ohne Details, ebenso jede Anfrage, solange Roots Schalter
 aus ist.
 
-**404** kommt auch, wenn TVDB ausfällt und nach **4 Sekunden**. Die App muss
-dann ohne Fehler auf ihr nächstes `meta`-Add-on ausweichen (zum Beispiel
-Cinemeta), falls sie eines hat. Seit Teil C liefert Tivio vorher die letzte
-Liste, die TVDB für die Serie gab (bis zu 7 Tage), auch wenn der TVDB-Zugang
-abgelehnt oder entfernt ist; 404 kommt nur ohne sie.
+**404** heißt, die Serie ist sicher unbekannt (oder der Schlüssel hat keinen
+Zugang): Die App weicht dann ohne Fehler auf ihr nächstes `meta`-Add-on aus
+(zum Beispiel Cinemeta), falls sie eines hat.
+
+Fällt TVDB aus, lehnt es den Zugang ab oder hat es nach **4 Sekunden** nicht
+geantwortet, liefert Tivio die letzte Liste, die TVDB für die Serie gab (bis
+zu 7 Tage), auch wenn der TVDB-Zugang entfernt wurde (ein entfernter Zugang
+ohne sie bekommt TMDBs Liste). Sonst kommt ohne sie **503**
+mit `Retry-After: <Sekunden>` (derzeit 5): Der Abruf läuft im Hintergrund
+weiter. Die App zeigt dann einen Ladezustand, wartet `Retry-After` Sekunden
+und fragt einmal erneut; erst wenn auch das scheitert, weicht sie auf ihr
+nächstes `meta`-Add-on aus. Eine 503 wird nicht als „kein meta“ gemerkt.
 
 **Teil C:** Ohne TVDB-Zugang und bei einer Serie, die TVDB nicht kennt, kommt
 nicht mehr 404, sondern TMDBs Folgenliste (`order: "tmdb"`, Folgenkennungen
@@ -215,8 +222,10 @@ TMDB); angezeigt wird, was kommt.
 
 ## Regeln für die App
 
-1. Für Serien zuerst Tivios `meta` fragen, vor allen anderen `meta`-Add-ons; bei
-   404 oder jedem Fehler das nächste nehmen.
+1. Für Serien zuerst Tivios `meta` fragen, vor allen anderen `meta`-Add-ons. Bei
+   404 das nächste nehmen. Bei 503 `Retry-After` Sekunden warten (Ladezustand
+   zeigen) und einmal erneut fragen; erst wenn auch das scheitert, das nächste
+   nehmen.
 2. Bei Tivios `meta` Folgen **nicht** mit TMDB überschreiben oder ergänzen. Der
    Serienkopf darf weiter angereichert werden.
 3. Überall `video.id` verwenden: Abspielen, Weiterschauen, Fortschritt

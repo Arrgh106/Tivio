@@ -241,6 +241,10 @@ case "$name" in
         export TIVIO_TERMS_URL="${TIVIO_TERMS_URL:-}"
         export TIVIO_PRIVACY_URL="${TIVIO_PRIVACY_URL:-}"
         export TMDB_API_KEY="${TMDB_API_KEY:-}"
+        # Log filter for troubleshooting; unset, Tivio logs at "info".
+        if [ -n "${RUST_LOG:-}" ]; then
+            export RUST_LOG
+        fi
         # Until Root is set up: the setup code (also in docker logs), read by
         # "tivio setup-code". In tivio-tivio's own tree, outside the backups
         # (tivio backup holds only the database and Storage).

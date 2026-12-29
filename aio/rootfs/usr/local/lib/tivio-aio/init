@@ -307,6 +307,8 @@ tivio_derived_settings > "$work/derived"
 # Last value per key wins; the file is written as sh assignments (single
 # quotes), read by the services with load_runtime_env.
 cat "$work/defaults" "$work/derived" "$work/user" > "$work/all"
+# RUST_LOG stays only when set and made of log filter characters.
+tivio_check_log_setting "$work/all"
 # secrets.env belongs to PUID: only the secret keys are read from it (its
 # copy).
 read_settings "$SECRETS_COPY" | while IFS= read -r line; do

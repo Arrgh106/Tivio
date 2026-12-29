@@ -44,11 +44,18 @@ it on once the apps follow this contract; an app must cope with both.
 or an unknown key gives 404 without details, and so does every request while
 Root's switch is off.
 
-**404** is also the answer when TVDB fails and after **4 seconds**. The app
-must then fall back to its next `meta` add-on (for example Cinemeta) without
-an error, if it has one. Since Part C, Tivio first serves the last list TVDB
-gave for the series (up to 7 days), also when the TVDB access is rejected or
-removed; 404 only comes without one.
+**404** means the series is confirmed unknown (or the key has no access):
+the app falls back to its next `meta` add-on (for example Cinemeta) without
+an error, if it has one.
+
+When TVDB fails, rejects the access or has not answered within **4 seconds**,
+Tivio serves the last list TVDB gave for the series (up to 7 days), also when
+the TVDB access was removed (a removed access without one gets TMDB's list).
+Without a last list otherwise the answer is **503** with
+`Retry-After: <seconds>` (currently 5): the lookup goes on in the background.
+The app then shows a loading state, waits `Retry-After` seconds and asks
+again once; only if that fails as well does it fall back to its next `meta`
+add-on. A 503 is not remembered as “no meta”.
 
 **Part C:** without a TVDB access, and for a series TVDB does not know, the
 answer is no longer 404 but TMDB's episode list (`order: "tmdb"`, episode ids
@@ -209,8 +216,9 @@ whichever comes.
 
 ## Rules for the app
 
-1. For series, ask Tivio's `meta` before every other `meta` add-on; on 404 or
-   any error, use the next one.
+1. For series, ask Tivio's `meta` before every other `meta` add-on. On 404,
+   use the next one. On 503, wait `Retry-After` seconds (show a loading
+   state) and ask once more; use the next one only if that fails too.
 2. With Tivio's `meta`, do **not** overwrite or add episodes from TMDB. The
    series header may still be enriched.
 3. Use `video.id` for everything: play, continue watching, progress

@@ -7,7 +7,8 @@
 //! kept for [`LAST_GOOD_TTL`] as the last good state: when TMDB fails once
 //! the first cache is over, that content is served (and kept for
 //! [`FAILURE_TTL`]) instead of an error. Without any, there is no meta
-//! ([`MetaError`]) and the add-on answers 404, never 5xx.
+//! ([`MetaError`]): the add-on answers 503 when TMDB failed or was too slow
+//! ([`MetaError::Unavailable`]), else 404.
 //!
 //! `available` is per profile (only the sources assigned to it count, as for
 //! its streams), cached per (id, profile) for [`AVAILABLE_TTL`] (incomplete:
@@ -85,7 +86,8 @@ impl MovieKey {
     }
 }
 
-/// Why there is no meta (the add-on answers 404 for all of them).
+/// Why there is no meta (the add-on answers 503 for
+/// [`MetaError::Unavailable`], else 404).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum MetaError {
     #[error("unbrauchbare Film-ID")]
@@ -293,31 +295,28 @@ fn is_imdb(id: &str) -> bool {
         .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The details fresh from TMDB.
-async fn fresh(state: &AppState, movie: &MovieKey, lang: &str) -> Result<Built, MetaError> {
-    let key = tmdb_discover::api_key(state).await?;
-    let tmdb = match movie {
-        MovieKey::Tmdb(id) => *id,
-        // The mapping a Tivio catalog stored when it gave out this id
-        // (TMDB's own `external_ids`, database only) first: TMDB's IMDb
-        // lookup does not find every IMDb id its titles name.
-        MovieKey::Imdb(imdb) => {
-            match tmdb_discover::stored_for_imdb(state, tmdb_discover::Kind::Movie, imdb).await {
-                Ok(Some(stored)) => stored.tmdb,
-                _ => state
-                    .tmdb
-                    .scoped(Some(key.clone()))
-                    .imdb_to_tmdb_checked(imdb, MediaKind::Movie)
-                    .await
-                    .map_err(|_| MetaError::Unavailable)?
-                    .ok_or(MetaError::NotFound)?,
-            }
-        }
-    };
+/// TMDB's IMDb lookup (`/3/find`) for a movie.
+async fn imdb_lookup(state: &AppState, imdb: &str, key: &str) -> Result<u64, MetaError> {
+    state
+        .tmdb
+        .scoped(Some(key.to_owned()))
+        .imdb_to_tmdb_checked(imdb, MediaKind::Movie)
+        .await
+        .map_err(|_| MetaError::Unavailable)?
+        .ok_or(MetaError::NotFound)
+}
+
+/// `/3/movie/{tmdb}` with the appended parts; `None`: TMDB does not know it.
+async fn details(
+    state: &AppState,
+    tmdb: u64,
+    lang: &str,
+    key: &str,
+) -> Result<Option<Details>, MetaError> {
     let iso = lang.split(['-', '_']).next().unwrap_or(lang);
     let images = format!("{iso},null");
     let id = tmdb.to_string();
-    let details: Details = state
+    state
         .tmdb
         .get_json(
             &["3", "movie", &id],
@@ -326,11 +325,42 @@ async fn fresh(state: &AppState, movie: &MovieKey, lang: &str) -> Result<Built, 
                 ("append_to_response", "credits,videos,images,external_ids"),
                 ("include_image_language", &images),
             ],
-            &key,
+            key,
         )
         .await
-        .map_err(|f| MetaError::from(TmdbError::from(f)))?
-        .ok_or(MetaError::NotFound)?;
+        .map_err(|f| MetaError::from(TmdbError::from(f)))
+}
+
+/// The details fresh from TMDB.
+async fn fresh(state: &AppState, movie: &MovieKey, lang: &str) -> Result<Built, MetaError> {
+    let key = tmdb_discover::api_key(state).await?;
+    let (mut tmdb, stored) = match movie {
+        MovieKey::Tmdb(id) => (*id, false),
+        // The mapping a Tivio catalog stored when it gave out this id
+        // (TMDB's own `external_ids`, database only) first: TMDB's IMDb
+        // lookup does not find every IMDb id its titles name.
+        MovieKey::Imdb(imdb) => {
+            match tmdb_discover::stored_for_imdb(state, tmdb_discover::Kind::Movie, imdb).await {
+                Ok(Some(stored)) => (stored.tmdb, true),
+                _ => (imdb_lookup(state, imdb, &key).await?, false),
+            }
+        }
+    };
+    let iso = lang.split(['-', '_']).next().unwrap_or(lang);
+    let mut found = details(state, tmdb, lang, &key).await?;
+    // A stored mapping naming a movie TMDB no longer knows is a dead end:
+    // TMDB's IMDb lookup is the next way.
+    if found.is_none()
+        && stored
+        && let MovieKey::Imdb(imdb) = movie
+    {
+        let other = imdb_lookup(state, imdb, &key).await?;
+        if other != tmdb {
+            tmdb = other;
+            found = details(state, tmdb, lang, &key).await?;
+        }
+    }
+    let details = found.ok_or(MetaError::NotFound)?;
     let imdb = match movie {
         MovieKey::Imdb(imdb) => Some(imdb.clone()),
         MovieKey::Tmdb(_) => details

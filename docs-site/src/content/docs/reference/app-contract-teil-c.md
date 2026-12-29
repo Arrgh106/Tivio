@@ -189,15 +189,25 @@ There are two kinds of series answers. The app tells them apart by
 ### Meta failures
 
 - **404** without details: switch **Serve info** off, another type, an id
-  of another form, an unknown key, a locked account, a title TMDB (and, for
-  series, TVDB) does not know, and a TMDB or TVDB failure **without** a
-  last good answer.
-- A TMDB failure, a TMDB time-out (4 seconds) and a rejected or missing
-  central TMDB key give the **last good answer** (kept 7 days after it was
-  last fetched) instead of 404. The same holds for a series with a TVDB
-  list: a TVDB failure or time-out, a rejected TVDB access and a removed
-  TVDB access give its last TVDB list (same episode ids), not TMDB's.
+  of another form, an unknown key, a locked account, a title that is
+  confirmed unknown (TMDB and, for series, TVDB answered that they do not
+  know it), and a missing central TMDB key **without** a last good
+  answer. A rejected key gives 404 or 503 depending on the id (an app
+  following this contract handles both). 404 means “no details here”, not “try again”.
+- **503 Service Unavailable** with `Retry-After: <seconds>` (currently 5)
+  and an empty body: TMDB or TVDB failed or did not answer within
+  **4 seconds**, a rejected TVDB access, or Tivio could not read its TVDB
+  access, each **without** a last good answer. A slow TVDB lookup goes on in
+  the background, so a request after `Retry-After` usually gets the list.
+- A TMDB failure, a TMDB time-out and a rejected or missing central TMDB
+  key give the **last good answer** (kept 7 days after it was last fetched)
+  instead of 503 or 404. The same holds for a series with a TVDB list: a
+  TVDB failure or time-out, a rejected TVDB access and a removed TVDB access
+  give its last TVDB list (same episode ids), not TMDB's.
 - **429** see [Rate limit](#rate-limit).
+- On 503 the app shows a loading state, waits `Retry-After` seconds and asks
+  the same `meta` once more. Only if that fails again does it go on as on
+  404; it does not remember the 503 as “no meta”.
 - On 404 the app uses its next `meta` add-on, if it still has one; with
   `only_tivio` it has none and shows a plain “no details” state.
 
@@ -486,9 +496,12 @@ and an empty body.
 | Request | Problem | Answer |
 | --- | --- | --- |
 | `catalog` | anything (switch off, unknown key, TMDB down) | 200 `{"metas": []}`, or the last good list |
-| `meta` | switch off, unknown key, unknown title | 404 |
-| `meta` | TMDB down, slow or key rejected | last good answer (7 days), else 404 |
-| `meta` series with TVDB list | TVDB down, slower than 4 s or access rejected/removed | last TVDB list (7 days), else 404 |
+| `meta` | switch off, unknown key, locked account, title confirmed unknown | 404 |
+| `meta` | TMDB down or slower than 4 s | last good answer (7 days), else 503 + `Retry-After` |
+| `meta` | central TMDB key missing | last good answer (7 days), else 404 |
+| `meta` | central TMDB key rejected | last good answer (7 days), else 404 or 503 depending on the id |
+| `meta` series with TVDB list | TVDB down, slower than 4 s or access rejected | last TVDB list (7 days), else 503 + `Retry-After` |
+| `meta` series with TVDB list | TVDB access removed | last TVDB list (7 days), else TMDB's list |
 | `subtitles` | anything | 200 `{"subtitles": []}`, or the last good list |
 | any of the three | bucket empty | 429 + `Retry-After` |
 | `stream` | anything | 200 `{"streams": []}` (as before) |
