@@ -233,7 +233,8 @@ impl Drop for Fetching {
 /// lookup cut off ([`LOOKUP_BUDGET`], or the add-on's own time limit), it
 /// fetches them to the end in the background, so the caches have them for the
 /// next request. One fetch per series at a time, [`MAX_BACKGROUND_FETCHES`] in
-/// all, each [`BACKGROUND_TIMEOUT`] long at most.
+/// all, each [`BACKGROUND_TIMEOUT`] long at most. It takes TMDB's bulk slots,
+/// so the requests being answered keep theirs.
 struct FinishFacts<'a>(Option<(&'a Mediathek, Option<&'a Credentials>, &'a EpisodeRequest)>);
 
 impl FinishFacts<'_> {
@@ -256,7 +257,7 @@ impl Drop for FinishFacts<'_> {
         let Some(place) = Fetching::start(series) else {
             return;
         };
-        let tmdb = source.tmdb.clone();
+        let tmdb = source.tmdb.in_background();
         let tvdb = source.state.tvdb.clone();
         let (creds, req) = (creds.cloned(), req.clone());
         runtime.spawn(async move {

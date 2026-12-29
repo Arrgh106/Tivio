@@ -174,6 +174,8 @@ fn usable(key: Option<String>) -> Option<String> {
 pub struct ScopedTmdb {
     tmdb: Arc<Tmdb>,
     key: Option<String>,
+    /// The slots [`ScopedTmdb::details`] and the season lookups take.
+    lane: Lane,
 }
 
 impl std::fmt::Debug for ScopedTmdb {
@@ -188,6 +190,15 @@ impl ScopedTmdb {
     /// Whether lookups can find anything (a key is set).
     pub fn enabled(&self) -> bool {
         self.key.is_some()
+    }
+
+    /// For work nobody waits for: [`ScopedTmdb::details`] and the season
+    /// lookups take the bulk slots, never those of requests being answered.
+    pub(crate) fn in_background(&self) -> ScopedTmdb {
+        ScopedTmdb {
+            lane: Lane::Bulk,
+            ..self.clone()
+        }
     }
 
     /// The cached metadata of `id`: `Some(found)` when known (also "TMDB
@@ -259,7 +270,9 @@ impl ScopedTmdb {
     /// (see [`crate::tmdb_episode_map`]).
     pub async fn season_episodes(&self, tmdb: u64, season: u32) -> Option<Vec<SeasonEpisode>> {
         let api_key = self.key.as_deref()?;
-        self.tmdb.season_episodes(api_key, tmdb, season, None).await
+        self.tmdb
+            .season_episodes(self.lane, api_key, tmdb, season, None)
+            .await
     }
 
     /// [`ScopedTmdb::season_episodes`] with the episode names in `language`
@@ -272,7 +285,7 @@ impl ScopedTmdb {
     ) -> Option<Vec<SeasonEpisode>> {
         let api_key = self.key.as_deref()?;
         self.tmdb
-            .season_episodes(api_key, tmdb, season, Some(language))
+            .season_episodes(self.lane, api_key, tmdb, season, Some(language))
             .await
     }
 
@@ -293,7 +306,12 @@ impl ScopedTmdb {
         let id = tmdb.to_string();
         let body: RawDetails = self
             .tmdb
-            .get_json(&["3", segment, &id], &[("language", language)], api_key)
+            .get_json_in(
+                self.lane,
+                &["3", segment, &id],
+                &[("language", language)],
+                api_key,
+            )
             .await
             .ok()??;
         let text = |v: Option<String>| Some(clean(v?, MAX_TITLE_CHARS)).filter(|t| !t.is_empty());
@@ -459,6 +477,7 @@ impl Tmdb {
         ScopedTmdb {
             tmdb: Arc::clone(self),
             key: usable(key).or_else(|| self.fallback.clone()),
+            lane: Lane::Interactive,
         }
     }
 
@@ -804,6 +823,7 @@ impl Tmdb {
 
     async fn season_episodes(
         &self,
+        lane: Lane,
         key: &str,
         tmdb: u64,
         season: u32,
@@ -825,7 +845,7 @@ impl Tmdb {
         let (id, season) = (tmdb.to_string(), season.to_string());
         let query: Vec<(&str, &str)> = language.map(|l| ("language", l)).into_iter().collect();
         let body: Option<Season> = self
-            .get_json(&["3", "tv", &id, "season", &season], &query, key)
+            .get_json_in(lane, &["3", "tv", &id, "season", &season], &query, key)
             .await
             .ok()?;
         Some(

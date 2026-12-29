@@ -1231,19 +1231,15 @@ async fn mediathek_caps_the_background_fetches() {
     let _turn = LOCK.lock().await;
     let pool = common::pool(&url).await;
     let (tmdb, tvdb) = (MockServer::start().await, MockServer::start().await);
-    // Four wait for TVDB (TMDB has only four slots for requests at once), the
-    // fifth for TMDB: only a background fetch ever gets its answer.
+    // All wait for TMDB, which has only four slots for the requests of
+    // lookups: the background fetches must leave them free.
     for n in 1..=5 {
-        let delays = if n < 5 {
-            (Duration::ZERO, Duration::from_secs(5))
-        } else {
-            (Duration::from_secs(3), Duration::ZERO)
-        };
+        let slow = Duration::from_secs(if n < 5 { 4 } else { 3 });
         mount_slow_tatort(
             (&tmdb, &tvdb),
             &format!("tt779000{n}"),
             (8810 + n, 9810 + n),
-            delays,
+            (slow, Duration::ZERO),
         )
         .await;
     }
@@ -1266,7 +1262,8 @@ async fn mediathek_caps_the_background_fetches() {
     episode_teardown(&pool, central).await;
 
     assert!(mediathek_streams(&fifth).is_empty(), "{fifth:?}");
-    // The request only, no background fetch.
+    // The request got a slot (none is held by the four in the background);
+    // no background fetch for it.
     assert_eq!(asked, 1);
     assert_eq!(sorted_urls(&later), lucys_geburtstag(), "{later:?}");
 }
