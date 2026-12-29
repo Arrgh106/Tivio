@@ -1746,3 +1746,186 @@ async fn meta_tmdb_failure_keeps_xtream_availability_briefly() {
     assert_eq!(available(&body), Vec::<u64>::new());
     assert!(kept.is_some_and(|d| d <= FAILURE_TTL), "{kept:?}");
 }
+
+// --- The stored mapping tried first: provisional unless confirmed ----------
+
+/// What a `meta` request for `imdb` gave when TVDB's remote-id search
+/// names `search` after `search_delay`, a Tivio catalog stored the mapping
+/// `imdb` → SG-1 (TMDB `tmdb`) and SG-1's details take `details_delay`:
+/// status, body, how long the list stays cached, whether it became the
+/// last good list.
+async fn stored_first(
+    test: &str,
+    imdb: &str,
+    tmdb: u64,
+    search: u64,
+    search_delay: Duration,
+    details_delay: Duration,
+) -> Option<(StatusCode, Value, Option<Duration>, bool)> {
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/search/remoteid/{imdb}")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data": [{"series": {"id": search}}]}))
+                .set_delay(search_delay),
+        )
+        .mount(&tvdb)
+        .await;
+    if !details_delay.is_zero() {
+        Mock::given(method("GET"))
+            .and(path(format!("/series/{SG1}/extended")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"data": {
+                        "id": SG1, "name": "Stargate SG-1", "overview": "A team.",
+                        "year": "1997",
+                        "remoteIds": [{"id": SG1_IMDB, "sourceName": "IMDB"}],
+                        "seasonTypes": [{"type": "default"}, {"type": "dvd"}, {"type": "absolute"}],
+                        "translations": {
+                            "nameTranslations": [{"language": "deu", "name": "Stargate – Kommando SG-1"}],
+                            "overviewTranslations": [{"language": "deu", "overview": "Ein Team."}]
+                        }
+                    }}))
+                    .set_delay(details_delay),
+            )
+            .with_priority(1)
+            .mount(&tvdb)
+            .await;
+    }
+    let jelly = jellyfin(&dvd_library()).await;
+    let s = setup(test, &tvdb, &jelly).await?;
+    let forget_mapping = async || {
+        sqlx::query(
+            "DELETE FROM tivio.tmdb_ids WHERE kind = 'series' AND (tmdb = $1 OR imdb = $2)",
+        )
+        .bind(tmdb as i64)
+        .bind(imdb)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    };
+    forget_mapping().await;
+    sqlx::query(
+        "INSERT INTO tivio.tmdb_ids (kind, tmdb, imdb, tvdb, checked_at)
+         VALUES ('series', $1, $2, $3, now())",
+    )
+    .bind(tmdb as i64)
+    .bind(imdb)
+    .bind(SG1 as i64)
+    .execute(&s.pool)
+    .await
+    .unwrap();
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let series = SeriesKey::Imdb(imdb.into());
+    forget_key(&series);
+    let (status, body) = meta(&s.app, &s.key, imdb).await;
+    let kept = cached_for(&series, "deu");
+    let last_good = tivio::series_meta::has_last_good(&series, "deu");
+    set_tvdb_key(&s.pool, None).await;
+    forget_key(&series);
+    forget_mapping().await;
+    tivio::series_order::forget(SG1);
+    Some((status, body, kept, last_good))
+}
+
+/// TVDB's remote-id search is slow (3 s): the stored mapping's series is
+/// served at once, but the search has not confirmed it, so the list is kept
+/// only briefly and not as the last good list (a later lookup with the
+/// search's answer must not find the ids settled on another series).
+#[tokio::test]
+async fn meta_stored_mapping_unconfirmed_is_provisional() {
+    let _lock = LOCK.lock().await;
+    let Some((status, body, kept, last_good)) = stored_first(
+        "meta_stored_mapping_unconfirmed_is_provisional",
+        "tt0203280",
+        27360,
+        SG1,
+        Duration::from_secs(3),
+        Duration::ZERO,
+    )
+    .await
+    else {
+        return;
+    };
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["meta"]["videos"][0]["id"], "tt0203280:tvdb:7497869");
+    assert!(kept.is_some_and(|d| d <= FAILURE_TTL), "{kept:?}");
+    assert!(!last_good);
+}
+
+/// The search answers after the head start but before the stored
+/// mapping's list is built, naming the same series: kept for the day and
+/// as the last good list.
+#[tokio::test]
+async fn meta_stored_mapping_confirmed_late_is_cached() {
+    let _lock = LOCK.lock().await;
+    let Some((status, body, kept, last_good)) = stored_first(
+        "meta_stored_mapping_confirmed_late_is_cached",
+        "tt0203281",
+        27361,
+        SG1,
+        Duration::from_millis(1100),
+        Duration::from_millis(500),
+    )
+    .await
+    else {
+        return;
+    };
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["meta"]["videos"][0]["id"], "tt0203281:tvdb:7497869");
+    assert!(
+        kept.is_some_and(|d| d > Duration::from_secs(23 * 3600)),
+        "{kept:?}"
+    );
+    assert!(last_good);
+}
+
+/// The search answers late naming another series than the stored mapping:
+/// the mapping's list is served, but kept only briefly and not as the last
+/// good list (the next lookup builds the search's).
+#[tokio::test]
+async fn meta_stored_mapping_contradicted_is_provisional() {
+    let _lock = LOCK.lock().await;
+    let Some((status, body, kept, last_good)) = stored_first(
+        "meta_stored_mapping_contradicted_is_provisional",
+        "tt0203282",
+        27362,
+        999_999_903,
+        Duration::from_millis(1100),
+        Duration::from_millis(500),
+    )
+    .await
+    else {
+        return;
+    };
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["meta"]["videos"][0]["id"], "tt0203282:tvdb:7497869");
+    assert!(kept.is_some_and(|d| d <= FAILURE_TTL), "{kept:?}");
+    assert!(!last_good);
+}
+
+/// The search answers within the head start, naming the stored mapping's
+/// series: the normal case, kept for the day and as the last good list.
+#[tokio::test]
+async fn meta_stored_mapping_search_in_time_is_cached() {
+    let _lock = LOCK.lock().await;
+    let Some((status, body, kept, last_good)) = stored_first(
+        "meta_stored_mapping_search_in_time_is_cached",
+        "tt0203283",
+        27363,
+        SG1,
+        Duration::ZERO,
+        Duration::ZERO,
+    )
+    .await
+    else {
+        return;
+    };
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        kept.is_some_and(|d| d > Duration::from_secs(23 * 3600)),
+        "{kept:?}"
+    );
+    assert!(last_good);
+}

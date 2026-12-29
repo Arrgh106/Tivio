@@ -38,7 +38,9 @@
 //! `tt…` series is looked up first by TVDB's remote-id search, then by the
 //! mapping a Tivio catalog stored when it gave out the id (TMDB's
 //! `external_ids`; tried first when the search is slower than
-//! [`SEARCH_HEAD_START`]), then by TMDB's IMDb lookup
+//! [`SEARCH_HEAD_START`], a list built so is kept only for [`FAILURE_TTL`]
+//! and is no last good list unless the search has named the same TVDB id
+//! by then), then by TMDB's IMDb lookup
 //! ([`crate::tmdb_discover::tvdb_for_imdb_series_checked`]); see
 //! `fresh_imdb`. A series TVDB's search finds keeps its episode ids; one it
 //! does not find (or a failing search) still resolves when a catalog or the
@@ -52,6 +54,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures_util::FutureExt;
 use futures_util::future::join_all;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -244,6 +247,10 @@ struct Built {
     tvdb_series: u64,
     imdb: Option<String>,
     order: Effective,
+    /// Built from a stored mapping TVDB's search has not confirmed (yet)
+    /// (`fresh_imdb`): served, but cached as briefly as a failure and never
+    /// the last good list.
+    provisional: bool,
 }
 
 #[derive(Clone)]
@@ -362,20 +369,27 @@ fn with_cache<K: Eq + std::hash::Hash + Clone, V: Clone, R>(
 /// profile's availability of a series, and every remembered failure whose
 /// series was never resolved (it might be this one).
 pub fn forget(tvdb_series: u64) {
-    with_cache(&META, |c| {
-        c.retain(|_, cached| cached.tvdb.is_some_and(|s| s != tvdb_series))
+    // A running lookup does not know its series yet, it might be this one.
+    // Both under the lock of the running lookups, which a lookup caches
+    // under too: none caches its list in the old order after this.
+    with_running(|running| {
+        with_cache(&META, |c| {
+            c.retain(|_, cached| cached.tvdb.is_some_and(|s| s != tvdb_series))
+        });
+        running.clear();
     });
     with_cache(&AVAILABLE, |c| c.retain(|(s, _), _| *s != tvdb_series));
-    // A running lookup does not know its series yet, it might be this one.
-    with_running(HashMap::clear);
 }
 
 /// Drops every cached list and availability (Root's "Alle neu erkennen"),
 /// also those of TMDB's lists ([`crate::series_meta_tmdb::forget_all`]).
 pub fn forget_all() {
-    with_cache(&META, |c| c.retain(|_, _| false));
+    // As in [`forget`]: under the lock a lookup caches under.
+    with_running(|running| {
+        with_cache(&META, |c| c.retain(|_, _| false));
+        running.clear();
+    });
     with_cache(&AVAILABLE, |c| c.retain(|_, _| false));
-    with_running(HashMap::clear);
     crate::series_meta_tmdb::forget_all();
 }
 
@@ -391,8 +405,11 @@ pub fn forget_last_good() {
 /// cannot tell apart).
 pub fn forget_key(series_key: &SeriesKey) {
     let id = series_key.as_id();
-    with_cache(&META, |c| c.retain(|(key, _), _| *key != id));
-    with_running(|running| running.retain(|(key, _), _| *key != id));
+    // As in [`forget`]: under the lock a lookup caches under.
+    with_running(|running| {
+        with_cache(&META, |c| c.retain(|(key, _), _| *key != id));
+        running.retain(|(key, _), _| *key != id);
+    });
 }
 
 /// How much longer the list of `series_key` in `tvdb_lang` (`deu`) stays
@@ -401,6 +418,17 @@ pub fn cached_for(series_key: &SeriesKey, tvdb_lang: &str) -> Option<Duration> {
     let (_, lang) = LANGS.iter().find(|(_, tvdb)| *tvdb == tvdb_lang)?;
     let key: MetaKey = (series_key.as_id(), lang);
     with_cache(&META, |c| c.remaining(&key, Instant::now()))
+}
+
+/// Whether a last good list of `series_key` in `tvdb_lang` (`deu`) is kept
+/// (for tests).
+#[doc(hidden)]
+pub fn has_last_good(series_key: &SeriesKey, tvdb_lang: &str) -> bool {
+    let Some((_, lang)) = LANGS.iter().find(|(_, tvdb)| *tvdb == tvdb_lang) else {
+        return false;
+    };
+    let key: MetaKey = (series_key.as_id(), lang);
+    with_cache(&LAST_GOOD, |c| c.remaining(&key, Instant::now())).is_some()
 }
 
 /// An episode as the cached list of its series shows it.
@@ -723,7 +751,8 @@ fn settle(
         Ok(built) => {
             // Only a list in a settled order: one in the fallback order of
             // an incomplete detection may carry another order's numbers.
-            if built.order.complete {
+            // Nor a provisional one: its series may not be the search's.
+            if built.order.complete && !built.provisional {
                 with_cache(&LAST_GOOD, |c| {
                     c.insert(cache_key.clone(), Arc::clone(&built), LAST_GOOD_TTL, now)
                 });
@@ -745,9 +774,10 @@ fn settle(
     };
     // A list in the fallback order of an incomplete detection is kept only
     // as briefly as that fallback: its ids may be those of another order.
-    // A last good list stands in for a failure: kept as briefly.
+    // A last good list stands in for a failure: kept as briefly. So is a
+    // provisional list, so the search's answer counts soon.
     let ttl = match &result {
-        Ok(built) if built.order.complete && !stand_in => META_TTL,
+        Ok(built) if built.order.complete && !built.provisional && !stand_in => META_TTL,
         _ => FAILURE_TTL,
     };
     (result, ttl)
@@ -817,10 +847,16 @@ async fn fresh(
 /// names a TVDB id, that id is tried first (the search goes on and is
 /// waited for only when that id leads nowhere). Both name the same series
 /// in the normal case, so the episode ids are the same either way. When
-/// they differ, the search's id wins whenever it answered in time; a list
-/// built from the mapping's id instead stays cached as any other (for
-/// [`META_TTL`]), and the next lookup after that finds the search's answer
-/// cached by TVDB and builds the search's list.
+/// they differ, the search's id wins whenever it answered in time. A list
+/// built from the mapping's id first counts only once the search confirms
+/// it: right after the list is built the search is checked without waiting;
+/// has it answered with the same TVDB id, the list is cached as any other.
+/// Has it not answered yet, or named another series, the list is served
+/// but provisional ([`Built::provisional`]): cached only for
+/// [`FAILURE_TTL`] and never the last good list, so the episode ids do not
+/// settle on the mapping's series (and flip with every restart) while the
+/// search names another; a later lookup finds the search's answer cached
+/// by TVDB and builds the search's list.
 ///
 /// A series TVDB does not know (404 for its details) lets the next way
 /// try; a failure of TVDB's remote-id search does too, but then only a
@@ -867,8 +903,22 @@ async fn fresh_imdb(
         Some(remote) => remote,
         None => {
             if let Some(tvdb) = stored_tvdb
-                && let Some(outcome) = attempt(tvdb).await
+                && let Some(mut outcome) = attempt(tvdb).await
             {
+                // Confirmed only by a search already answered with this
+                // id; not waited for (TVDB's search runs in its own task,
+                // one poll sees its answer).
+                let confirmed = matches!(
+                    search.as_mut().now_or_never(),
+                    Some(Ok(Some(found))) if found == tvdb
+                );
+                if let (Ok(built), false) = (&mut outcome.1, confirmed) {
+                    tracing::info!(
+                        series = %series_key.as_id(),
+                        "Serien-Meta: gespeicherte Zuordnung, von der Suche noch nicht bestätigt"
+                    );
+                    built.provisional = true;
+                }
                 return outcome;
             }
             search.await
@@ -961,6 +1011,7 @@ async fn series_meta(
         tvdb_series,
         imdb,
         order,
+        provisional: false,
     })
 }
 
