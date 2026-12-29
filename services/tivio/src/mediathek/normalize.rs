@@ -66,6 +66,125 @@ pub fn is_generic_episode(key: &str) -> bool {
     })
 }
 
+/// The keys under which the TMDB/TVDB episode `name` may be listed in the film
+/// list: the full name and, for a name of several ` - ` parts (TVDB:
+/// `<team> - <number> - <name>`), its last part; each with and without
+/// counters. Generic names (see [`is_generic_episode`]) are left out.
+pub fn episode_name_candidates(name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    push_candidate(&mut out, name);
+    let spaced = name.replace(" – ", " - ");
+    if let Some((_, last)) = spaced.rsplit_once(" - ") {
+        push_candidate(&mut out, last);
+    }
+    out
+}
+
+/// The keys of a film list `title` (without suffixes, see [`strip_suffixes`])
+/// as an episode name: the full title and, when it starts with `<head>: `
+/// naming the `topic` or one of the `series_keys` (`Tatort: X` under `Tatort
+/// aus Österreich`, `Die Rosenheim-Cops (24/30): X`), the rest; each with and
+/// without counters. Generic names are left out.
+pub fn entry_episode_candidates(title: &str, topic: &str, series_keys: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    push_candidate(&mut out, title);
+    if let Some((head, tail)) = title.split_once(':') {
+        let head = key(&strip_counters(head));
+        if !head.is_empty() && (head == key(topic) || series_keys.contains(&head)) {
+            push_candidate(&mut out, tail);
+        }
+    }
+    out
+}
+
+/// `(season, episode)` as the film list counts them: a topic with `Staffel
+/// <S>` and a title with `(<E>/<N>)`.
+pub fn counter_numbers(title: &str, topic: &str) -> Option<(u32, u32)> {
+    let topic = key(topic);
+    let mut words = topic.split(' ');
+    words.find(|w| *w == "staffel")?;
+    let season = number(words.next()?)?;
+    let episode = title.split('(').skip(1).find_map(|part| {
+        let (episode, count) = part.split_once(')')?.0.split_once('/')?;
+        number(count.trim())?;
+        number(episode.trim())
+    })?;
+    Some((season, episode))
+}
+
+/// Appends the key of `text` and the key of `text` without counters, unless
+/// already there. Nothing when only a generic name remains without counters
+/// (`Folge 3 (1/2)`).
+fn push_candidate(out: &mut Vec<String>, text: &str) {
+    let core = key(&strip_counters(text));
+    if core.is_empty() || is_generic_episode(&core) {
+        return;
+    }
+    for k in [key(text), core] {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+}
+
+/// `text` without counters: `(3/8)`, `(S04/E24)`, `S04E24`, `#7`.
+fn strip_counters(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('(') {
+        let Some(len) = rest[open + 1..].find(')') else {
+            break;
+        };
+        let end = open + len + 2;
+        if is_counter(&rest[open + 1..end - 1]) {
+            plain.push_str(&rest[..open]);
+            plain.push(' ');
+        } else {
+            plain.push_str(&rest[..end]);
+        }
+        rest = &rest[end..];
+    }
+    plain.push_str(rest);
+    let words: Vec<&str> = plain
+        .split_whitespace()
+        .filter(|w| !is_counter_word(w))
+        .collect();
+    words.join(" ")
+}
+
+/// The inside of a `(<n>/<m>)` or `(S<xx>/E<yy>)` counter.
+fn is_counter(inner: &str) -> bool {
+    let Some((a, b)) = inner.split_once('/') else {
+        return false;
+    };
+    let (a, b) = (a.trim().to_ascii_lowercase(), b.trim().to_ascii_lowercase());
+    let plain = number(&a).is_some() && number(&b).is_some();
+    let season = a.strip_prefix('s').and_then(number).is_some()
+        && b.strip_prefix('e').and_then(number).is_some();
+    plain || season
+}
+
+/// A word `S<xx>E<yy>` or `#<n>`, punctuation around it allowed.
+fn is_counter_word(word: &str) -> bool {
+    let w = word
+        .trim_matches(|c: char| !c.is_alphanumeric() && c != '#')
+        .to_ascii_lowercase();
+    if let Some(n) = w.strip_prefix('#') {
+        return number(n).is_some();
+    }
+    w.strip_prefix('s')
+        .and_then(|r| r.split_once('e'))
+        .is_some_and(|(s, e)| number(s).is_some() && number(e).is_some())
+}
+
+/// `s` as a number if it is digits only.
+fn number(s: &str) -> Option<u32> {
+    if !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
 /// The title without what the film list appends: the cut version
 /// (`(Audiodeskription)`, `(klare Sprache)`, ...), `- Spielfilm, <Land> <Jahr>`
 /// and `(<Jahr>)`. A dash inside the title stays.

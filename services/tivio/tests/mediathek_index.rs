@@ -70,9 +70,9 @@ async fn first_refresh_builds_the_index() {
         .unwrap();
 
     let index = cache.current().expect("Index");
-    assert_eq!(index.len(), 30);
+    assert_eq!(index.len(), 37);
     let status = cache.status();
-    assert_eq!(status.entries, 30);
+    assert_eq!(status.entries, 37);
     assert_eq!(status.list_created.as_deref(), Some("13.12.2026, 21:11"));
     assert!(status.loaded_at.is_some());
     assert_eq!(status.last_error, None);
@@ -120,7 +120,7 @@ async fn failing_refresh_keeps_index(cache: &MediathekIndexCache, server: &MockS
         Arc::ptr_eq(&before, &cache.current().unwrap()),
         "alter Index bleibt"
     );
-    assert_eq!(cache.status().entries, 30);
+    assert_eq!(cache.status().entries, 37);
     let last = cache.status().last_error.expect("last_error gesetzt");
     assert!(
         !last.contains("127.0.0.1") && !last.contains("Filmliste-akt"),
@@ -209,7 +209,7 @@ async fn current_never_blocks_nor_goes_empty_during_a_refresh() {
         tokio::spawn(async move {
             while !done.load(Ordering::SeqCst) {
                 let now = cache.current().expect("nie leer");
-                assert_eq!(now.len(), 30);
+                assert_eq!(now.len(), 37);
                 if !Arc::ptr_eq(&now, &old) {
                     saw_new.store(true, Ordering::SeqCst);
                 }
@@ -269,7 +269,7 @@ async fn loop_downloads_nothing_without_a_source_until_woken_with_one() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(cache.current().expect("Index nach wake").len(), 30);
+    assert_eq!(cache.current().expect("Index nach wake").len(), 37);
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
     task.abort();
 }
@@ -291,7 +291,7 @@ async fn loop_loads_at_start_when_a_source_exists() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(cache.current().expect("Index").len(), 30);
+    assert_eq!(cache.current().expect("Index").len(), 37);
     task.abort();
 }
 
@@ -417,4 +417,44 @@ fn index_returns_every_entry_unchanged() {
             .any(|x| format!("{x:?}") == want);
         assert!(by_title && by_topic, "{want}");
     }
+}
+
+#[test]
+fn by_series_finds_topics_with_a_suffix() {
+    use tivio::mediathek::filmliste::read_filmliste;
+    use tivio::mediathek::index::MediathekIndex;
+
+    let mut entries = Vec::new();
+    read_filmliste(SAMPLE.as_bytes(), |e| entries.push(e)).unwrap();
+    let index = MediathekIndex::new(entries);
+
+    let found: Vec<_> = index.by_series("tatort").collect();
+    let exact = |title: &str| {
+        found
+            .iter()
+            .find(|(e, _)| e.title == title)
+            .map(|&(_, x)| x)
+    };
+    assert_eq!(exact("Dann sind wir Helden"), Some(true));
+    assert_eq!(exact("Tatort: Dann sind wir Helden"), Some(false));
+    assert_eq!(exact("Die Spur der Folter"), Some(false));
+    assert_eq!(exact("Servus Moritz und Bibi"), None);
+    assert!(found.iter().all(|(e, x)| (e.key_topic == "tatort") == *x));
+    // Every entry once.
+    let mut urls: Vec<_> = found.iter().map(|(e, _)| &e.url).collect();
+    urls.sort();
+    urls.dedup();
+    assert_eq!(urls.len(), found.len());
+    assert_eq!(
+        found.iter().filter(|(_, x)| *x).count(),
+        index.by_topic("tatort").count()
+    );
+
+    let cops: Vec<_> = index.by_series("die rosenheim cops").collect();
+    assert_eq!(cops.len(), 1);
+    assert!(!cops[0].1);
+    assert_eq!(cops[0].0.aired, Some(jiff::civil::date(2026, 12, 29)));
+    // Only whole words.
+    assert_eq!(index.by_series("tator").count(), 0);
+    assert_eq!(index.by_series("").count(), 0);
 }

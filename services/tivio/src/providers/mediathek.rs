@@ -397,6 +397,7 @@ mod tests {
             key_topic: "spielfilm".into(),
             key_episode: "8 mile".into(),
             year: Some(2002),
+            aired: None,
             duration_secs: 6353,
             geo,
             variant,

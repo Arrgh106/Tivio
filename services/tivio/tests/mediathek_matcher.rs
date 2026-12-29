@@ -52,6 +52,7 @@ fn made(
         key_topic: key(topic),
         key_episode: key(title),
         year,
+        aired: None,
         duration_secs: secs,
         geo: GeoScope::Unrestricted,
         variant,

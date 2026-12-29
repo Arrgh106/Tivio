@@ -42,6 +42,7 @@ mod col {
     pub const CHANNEL: usize = 0;
     pub const TOPIC: usize = 1;
     pub const TITLE: usize = 2;
+    pub const DATE: usize = 3;
     pub const DURATION: usize = 5;
     pub const DESCRIPTION: usize = 7;
     pub const URL: usize = 8;
@@ -78,6 +79,8 @@ pub struct Entry {
     /// `Tatort: Lucys Geburtstag` where the others list `Lucys Geburtstag`).
     pub key_episode: String,
     pub year: Option<u16>,
+    /// The broadcast date (column `Datum`).
+    pub aired: Option<jiff::civil::Date>,
     pub duration_secs: u32,
     pub geo: GeoScope,
     pub variant: Variant,
@@ -198,6 +201,7 @@ impl Inherit {
             subtitle: Some(f[col::SUBTITLE].clone()).filter(|s| !s.is_empty()),
             geo: GeoScope::parse(&f[col::GEO], &self.channel),
             year: year_of(title, &f[col::DESCRIPTION]),
+            aired: parse_date(&f[col::DATE]),
             channel: self.channel.clone(),
             topic: self.topic.clone(),
             title: title.clone(),
@@ -220,6 +224,13 @@ fn episode_key(base: &str, key_topic: &str, key_title: &str) -> String {
         return normalize::key(tail);
     }
     key_title.to_owned()
+}
+
+/// `DD.MM.YYYY` as a date.
+fn parse_date(s: &str) -> Option<jiff::civil::Date> {
+    let (day, rest) = s.split_once('.')?;
+    let (month, year) = rest.split_once('.')?;
+    jiff::civil::Date::new(year.parse().ok()?, month.parse().ok()?, day.parse().ok()?).ok()
 }
 
 /// `HH:MM:SS` as seconds.
