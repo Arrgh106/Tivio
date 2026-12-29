@@ -8,8 +8,8 @@ use super::facts::{EpisodeFacts, MovieFacts};
 use super::filmliste::{Entry, Variant};
 use super::index::MediathekIndex;
 use super::normalize::{
-    counter_numbers, entry_episode_candidates, episode_name_candidates, is_generic_episode, key,
-    part_counter, strip_suffixes,
+    counter_numbers, entry_episode_candidates, episode_name_candidates, head_names_series,
+    is_generic_episode, key, part_counter, strip_suffixes,
 };
 
 /// Largest relative deviation of an entry's duration from TMDB's runtime.
@@ -162,7 +162,7 @@ pub fn match_episode(idx: &MediathekIndex, f: &EpisodeFacts) -> Vec<Entry> {
                 }
                 shared
             } else {
-                match relaxed(&e, &title, &candidates, &names, f) {
+                match relaxed(&e, &title, &candidates, &names, f, &series) {
                     Some(shared) => shared,
                     None => continue,
                 }
@@ -240,7 +240,9 @@ fn shared_names<'a>(candidates: &[String], names: impl Iterator<Item = &'a Name>
 /// The core names `e` (its `title` without suffixes, `candidates` from
 /// [`entry_episode_candidates`]) shares with the episode, when that is
 /// confirmed: by the entry's duration (within [`EPISODE_RUNTIME_TOLERANCE`]
-/// of a known runtime), by its `Staffel S` and `(E/N)` (see
+/// of a known runtime; only where the year could be compared or is known
+/// nowhere, and under a topic with a suffix only when the title's head names
+/// the series), by its `Staffel S` and `(E/N)` (see
 /// [`counter_numbers`]) being the episode's numbers, or by a broadcast up to
 /// [`AIRED_WINDOW_DAYS`] after a first airing. `None` without confirmation.
 ///
@@ -252,6 +254,7 @@ fn relaxed(
     candidates: &[String],
     names: &[Name],
     f: &EpisodeFacts,
+    series: &[String],
 ) -> Option<Vec<String>> {
     let by_numbers = counter_numbers(title, &e.topic).is_some_and(|n| f.numbers.contains(&n));
     let entry_part = part_counter(title);
@@ -264,11 +267,20 @@ fn relaxed(
     if shared.is_empty() {
         return None;
     }
+    // Episodes of one series run alike (every Tatort about 88 minutes), so the
+    // runtime only confirms where the year could be compared or is known
+    // nowhere, and under a topic with a suffix only when the title's head
+    // names the series (`Tatort: X` under `Tatort aus Österreich`, never a
+    // `Tatort Syrien` documentary).
+    let year_compared = e.year.is_some() || f.years.is_empty();
+    let own_series = series.contains(&e.key_topic) || head_names_series(title, series);
     let duration = f64::from(e.duration_secs);
-    let by_runtime = f.runtime_min.iter().any(|&m| {
-        let runtime = f64::from(m) * 60.0;
-        (duration - runtime).abs() <= runtime * EPISODE_RUNTIME_TOLERANCE
-    });
+    let by_runtime = year_compared
+        && own_series
+        && f.runtime_min.iter().any(|&m| {
+            let runtime = f64::from(m) * 60.0;
+            (duration - runtime).abs() <= runtime * EPISODE_RUNTIME_TOLERANCE
+        });
     let by_date = e.aired.is_some_and(|day| {
         f.first_aired.iter().any(|&first| {
             let last = first.saturating_add(jiff::Span::new().days(AIRED_WINDOW_DAYS));

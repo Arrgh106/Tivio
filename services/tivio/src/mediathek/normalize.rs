@@ -97,6 +97,15 @@ pub fn entry_episode_candidates(title: &str, topic: &str, series_keys: &[String]
     out
 }
 
+/// Whether the film list `title` starts with `<head>: ` naming one of the
+/// `series_keys`, counters ignored (`Tatort: X`, `Die Rosenheim-Cops (24/30):
+/// X`).
+pub fn head_names_series(title: &str, series_keys: &[String]) -> bool {
+    title
+        .split_once(':')
+        .is_some_and(|(head, _)| series_keys.contains(&key(&strip_counters(head))))
+}
+
 /// `(season, episode)` as the film list counts them: a topic with `Staffel
 /// <S>` and a title with `(<E>/<N>)`.
 pub fn counter_numbers(title: &str, topic: &str) -> Option<(u32, u32)> {

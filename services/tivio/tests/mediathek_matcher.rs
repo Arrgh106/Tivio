@@ -726,3 +726,71 @@ fn relaxed_match_keeps_the_year_check() {
     f.years = vec![2010];
     assert_eq!(urls(&match_episode(&idx, &f)), ["a"]);
 }
+
+#[test]
+fn runtime_alone_does_not_confirm_when_only_the_episode_has_a_year() {
+    // A Tatort of 1990 against a new one of the same name without a year:
+    // every Tatort runs about 88 minutes.
+    let mut e = made("ARD", "Tatort", "X", None, 5300, Variant::Normal, "new");
+    e.aired = Some(date(2026, 12, 20));
+    let idx = MediathekIndex::new([e]);
+    let mut f = episode(&["Tatort"], &["Team - 210 - X"], Some(1990));
+    f.runtime_min = vec![88];
+    f.first_aired = vec![date(1990, 3, 4)];
+    assert!(match_episode(&idx, &f).is_empty());
+    // Without a year on either side the runtime confirms.
+    f.years.clear();
+    f.first_aired.clear();
+    assert_eq!(urls(&match_episode(&idx, &f)), ["new"]);
+}
+
+#[test]
+fn runtime_alone_does_not_confirm_a_topic_suffix_without_the_series_head() {
+    let mut e = made(
+        "ZDF",
+        "Tatort Syrien",
+        "X",
+        None,
+        5300,
+        Variant::Normal,
+        "doc",
+    );
+    e.aired = Some(date(2026, 12, 20));
+    let idx = MediathekIndex::new([e]);
+    let mut f = episode(&["Tatort"], &["Team - 1 - X"], None);
+    f.runtime_min = vec![88];
+    assert!(match_episode(&idx, &f).is_empty());
+    // A date still confirms.
+    f.first_aired = vec![date(2026, 12, 20)];
+    assert_eq!(urls(&match_episode(&idx, &f)), ["doc"]);
+}
+
+#[test]
+fn strict_and_relaxed_hits_come_together_normal_first() {
+    // ARD lists "Dann sind wir Helden" under "Tatort" (strict); ORF lists
+    // "Tatort: Dann sind wir Helden" under "Tatort aus Österreich" (relaxed,
+    // the head names the series, the runtime confirms).
+    let mut f = episode(&["Tatort"], &["Dann sind wir Helden"], None);
+    f.runtime_min = vec![88];
+    let got = match_episode(&sample_index(), &f);
+    let mut seen = urls(&got);
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            "https://apasfiis.sf.apa.at/ipad/cms-austria/2026/12/27/tatort-dann-sind-wir-helden.mp4",
+            "https://ard.example.akamaihd.net/tatort/dann-sind-wir-helden-ad.mp4",
+            "https://ard.example.akamaihd.net/tatort/dann-sind-wir-helden.mp4",
+        ]
+    );
+    let variants: Vec<_> = got.iter().map(|e| e.variant).collect();
+    assert_eq!(
+        variants,
+        [Variant::Normal, Variant::Normal, Variant::AudioDescription]
+    );
+    // Without confirmation only the strict ARD entries are left.
+    let f = episode(&["Tatort"], &["Dann sind wir Helden"], None);
+    let got = match_episode(&sample_index(), &f);
+    assert!(got.iter().all(|e| &*e.channel == "ARD"), "{:?}", urls(&got));
+    assert_eq!(got.len(), 2);
+}
