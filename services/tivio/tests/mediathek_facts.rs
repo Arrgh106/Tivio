@@ -121,7 +121,7 @@ async fn tmdb_series_server(id: u64) -> MockServer {
         &server,
         &format!("/3/tv/{id}/season/5"),
         Some("de-DE"),
-        json!({"episodes": [{"episode_number": 7, "name": "Der Test", "air_date": "2023-04-02"}]}),
+        json!({"episodes": [{"episode_number": 7, "name": "Der Test", "air_date": "2023-04-02", "runtime": 88}]}),
     )
     .await;
     get_json(
@@ -153,12 +153,16 @@ async fn tvdb_server_aired(series: u64, aired: &str) -> MockServer {
             None,
             json!({"data": {"episodes": [
                 {"id": 900, "seasonNumber": 1, "number": 1, "name": "Falsch", "aired": "1999-01-01"},
-                {"id": 901, "seasonNumber": 2, "number": 3, "name": name, "aired": aired}
+                {"id": 901, "seasonNumber": 2, "number": 3, "name": name, "aired": aired, "runtime": 89}
             ]}, "links": {"next": null}}),
         )
         .await;
     }
     server
+}
+
+fn date(y: i16, m: i8, d: i8) -> jiff::civil::Date {
+    jiff::civil::date(y, m, d)
 }
 
 fn request(tmdb_series: Option<u64>, tvdb_series: Option<u64>) -> EpisodeRequest {
@@ -182,6 +186,10 @@ async fn episode_facts_from_tmdb_only() {
     assert_eq!(facts.episode_titles, vec!["Der Test", "The Test"]);
     // The episode's own air year, not the series' first one (2010).
     assert_eq!(facts.years, vec![2023]);
+    // Confirmations from TMDB's own episode: its runtime, date and numbers.
+    assert_eq!(facts.runtime_min, vec![88]);
+    assert_eq!(facts.first_aired, vec![date(2023, 4, 2)]);
+    assert_eq!(facts.numbers, vec![(5, 7)]);
 }
 
 #[tokio::test]
@@ -197,6 +205,9 @@ async fn episode_facts_from_tvdb_only_by_aired_numbers_and_by_id() {
     assert_eq!(facts.episode_titles, vec!["Der Test", "A Different Test"]);
     assert!(facts.series_titles.is_empty());
     assert_eq!(facts.years, vec![2023]);
+    assert_eq!(facts.runtime_min, vec![89]);
+    assert_eq!(facts.first_aired, vec![date(2023, 4, 2)]);
+    assert_eq!(facts.numbers, vec![(2, 3)]);
     assert!(tmdb_srv.received_requests().await.unwrap().is_empty());
 
     // By id, the aired numbers (which would find "Falsch") are not used.
@@ -227,6 +238,10 @@ async fn episode_facts_from_both_are_united_without_duplicates() {
     );
     // Both aired in 2023: one year.
     assert_eq!(facts.years, vec![2023]);
+    // Each service's own numbers, runtimes and dates, without duplicates.
+    assert_eq!(facts.runtime_min, vec![88, 89]);
+    assert_eq!(facts.first_aired, vec![date(2023, 4, 2)]);
+    assert_eq!(facts.numbers, vec![(5, 7), (2, 3)]);
 }
 
 #[tokio::test]

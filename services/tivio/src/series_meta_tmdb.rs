@@ -123,6 +123,7 @@ impl Built {
                 number: e.number,
                 air_date: e.air_date.clone(),
                 name: None,
+                runtime: None,
             })
             .collect()
     }

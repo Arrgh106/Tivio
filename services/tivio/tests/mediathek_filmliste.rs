@@ -26,9 +26,9 @@ fn find<'a>(entries: &'a [Entry], title: &str) -> &'a Entry {
 #[test]
 fn counts_candidates_and_reads_the_header() {
     let (entries, created) = read_sample();
-    // 37 sample rows; 7 are not candidates (two Hörfassung, two tagesschau,
+    // 44 sample rows; 7 are not candidates (two Hörfassung, two tagesschau,
     // DW, a short trailer, "Trailer Park").
-    assert_eq!(entries.len(), 30);
+    assert_eq!(entries.len(), 37);
     assert_eq!(created, "13.12.2026, 21:11");
 }
 
@@ -346,11 +346,194 @@ fn open_xz_round_trips() {
 
     let mut n = 0;
     read_filmliste(open_xz(packed.as_slice()), |_| n += 1).unwrap();
-    assert_eq!(n, 30);
+    assert_eq!(n, 37);
 }
 
 #[test]
 fn rejects_input_without_a_list() {
     assert!(read_filmliste(&b"{}"[..], |_| {}).is_err());
     assert!(read_filmliste(&b"keine Liste"[..], |_| {}).is_err());
+}
+
+#[test]
+fn broadcast_date_is_read() {
+    let (entries, _) = read_sample();
+    let e = find(&entries, "Siebenschläfer");
+    assert_eq!(e.aired, Some(jiff::civil::date(2026, 12, 28)));
+    assert_eq!(
+        find(&entries, "Dann sind wir Helden").aired,
+        Some(jiff::civil::date(2026, 12, 27))
+    );
+}
+
+#[test]
+fn unreadable_broadcast_date_is_none() {
+    for date in [
+        "",
+        "31.02.2026",
+        "2026-12-27",
+        "27.12",
+        "27.12.2026.1",
+        "x.y.z",
+    ] {
+        let list = format!(
+            r#"{{"Filmliste":["x"],"X":["ARD","Tatort","Titel","{date}","","01:00:00","","","https://a/b.mp4","","","","","","","","","","",""]}}"#
+        );
+        let mut entries = Vec::new();
+        read_filmliste(list.as_bytes(), |e| entries.push(e)).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].aired, None, "{date:?}");
+    }
+}
+
+#[test]
+fn episode_name_candidates_hold_the_core_name() {
+    use normalize::episode_name_candidates as c;
+    assert_eq!(
+        c("Eisner & Fellner - 63 - Dann sind wir Helden"),
+        [
+            "eisner fellner 63 dann sind wir helden",
+            "dann sind wir helden"
+        ]
+    );
+    assert_eq!(
+        c("Winkler & Schnabel – 19 – Siebenschläfer")[1],
+        "siebenschlafer"
+    );
+    assert_eq!(c("Abwärts in den Tod"), ["abwarts in den tod"]);
+    assert_eq!(c("Der Fall (1/2)"), ["der fall 1 2", "der fall"]);
+    assert_eq!(c("Der Fall (S04/E24)"), ["der fall s04 e24", "der fall"]);
+    assert_eq!(c("Der Fall S04E24"), ["der fall s04e24", "der fall"]);
+    assert_eq!(c("Der Fall #7"), ["der fall 7", "der fall"]);
+    // A dash without spaces is part of the name.
+    assert_eq!(c("Rosenheim-Cops"), ["rosenheim cops"]);
+    // Mere counters never identify an episode.
+    for name in [
+        "Folge 3",
+        "Folge 3 (1/2)",
+        "(1/2)",
+        "S01E02",
+        "#4",
+        "12",
+        "",
+    ] {
+        assert!(c(name).is_empty(), "{name:?}: {:?}", c(name));
+    }
+    assert_eq!(c("Die Reise - Teil 2"), ["die reise teil 2"]);
+}
+
+#[test]
+fn entry_episode_candidates_drop_series_heads_and_counters() {
+    let c = |title: &str, topic: &str, series: &str| {
+        normalize::entry_episode_candidates(title, topic, &[series.to_owned()])
+    };
+    let rosenheim = c(
+        "Die Rosenheim-Cops (24/30): Abwärts in den Tod",
+        "Die Rosenheim-Cops Staffel 4",
+        "die rosenheim cops",
+    );
+    assert!(rosenheim.contains(&"abwarts in den tod".to_owned()));
+    assert!(rosenheim.contains(&"die rosenheim cops 24 30 abwarts in den tod".to_owned()));
+    let tatort = c(
+        "Tatort: Dann sind wir Helden",
+        "Tatort aus Österreich",
+        "tatort",
+    );
+    assert_eq!(
+        tatort,
+        ["tatort dann sind wir helden", "dann sind wir helden"]
+    );
+    // The head may be the whole topic or another series title.
+    assert!(c("Tatort Syrien: X", "Tatort Syrien", "tatort").contains(&"x".to_owned()));
+    // Another head belongs to the title.
+    assert_eq!(
+        c("Berlin: Alexanderplatz", "Filme", "tatort"),
+        ["berlin alexanderplatz"]
+    );
+    // The beginning of the topic alone is not enough.
+    assert_eq!(
+        c("Tatort: X", "Tatort aus Österreich", "polizeiruf 110"),
+        ["tatort x"]
+    );
+    assert_eq!(
+        c("Abwärts (2/3)", "Krimi", "krimi"),
+        ["abwarts 2 3", "abwarts"]
+    );
+    assert!(c("Folge 3", "Tatort", "tatort").is_empty());
+    assert_eq!(c("Tatort: Folge 3", "Tatort", "tatort"), ["tatort folge 3"]);
+}
+
+#[test]
+fn counter_numbers_need_season_and_episode() {
+    use normalize::counter_numbers as n;
+    assert_eq!(
+        n(
+            "Die Rosenheim-Cops (24/30): Abwärts in den Tod",
+            "Die Rosenheim-Cops Staffel 4"
+        ),
+        Some((4, 24))
+    );
+    assert_eq!(n("X (3/8)", "Serie - STAFFEL 12"), Some((12, 3)));
+    assert_eq!(n("X (24/30)", "Die Rosenheim-Cops"), None);
+    assert_eq!(n("X", "Die Rosenheim-Cops Staffel 4"), None);
+    assert_eq!(n("X (S04/E24)", "Serie Staffel 4"), None);
+    assert_eq!(n("X (2026)", "Serie Staffel 4"), None);
+    assert_eq!(n("X (1/2)", "Meisterstaffel 4"), None);
+}
+
+fn variant_under(topic: &str, title: &str) -> Variant {
+    let list = format!(
+        r#"{{"Filmliste":["x"],"X":["SRF","{topic}","{title}","","","01:00:00","","","https://a/b.mp4","","","","","","","","","","",""]}}"#
+    );
+    let mut entries = Vec::new();
+    read_filmliste(list.as_bytes(), |e| entries.push(e)).unwrap();
+    assert_eq!(entries.len(), 1, "{topic:?} {title:?}");
+    entries[0].variant
+}
+
+#[test]
+fn a_topic_naming_a_cut_sets_the_variant() {
+    use Variant::{AudioDescription, PlainLanguage, SignLanguage};
+    for (topic, variant) in [
+        ("Rundschau in Gebärdensprache", SignLanguage),
+        ("Einsatz im Tierspital mit Gebärdensprache", SignLanguage),
+        ("Wahlen (Gebärdensprache)", SignLanguage),
+        ("Gebärdensprache", SignLanguage),
+        ("SRFglobal mit gesprochenen Untertiteln", AudioDescription),
+        ("DOK mit gesprochene Untertitel", AudioDescription),
+        ("Tatort mit Audiodeskription", AudioDescription),
+        ("Hörfilm", AudioDescription),
+        ("Filme als Hörfassung", AudioDescription),
+        ("Nachrichten in Einfacher Sprache", PlainLanguage),
+        ("Filme in klarer Sprache", PlainLanguage),
+        ("Klare Sprache", PlainLanguage),
+        ("Magazin in leichter Sprache", PlainLanguage),
+    ] {
+        assert_eq!(variant_under(topic, "Titel"), variant, "{topic}");
+    }
+}
+
+#[test]
+fn an_ordinary_topic_stays_normal() {
+    for topic in [
+        "Die Sprache der Tiere",
+        "Sprache",
+        "Untertitelung",
+        "Städte am Meer - Originale Sprachfassungen",
+        "Österreichs Originale",
+    ] {
+        assert_eq!(variant_under(topic, "Titel"), Variant::Normal, "{topic}");
+    }
+}
+
+#[test]
+fn a_cut_marker_in_the_title_wins_over_the_topic() {
+    assert_eq!(
+        variant_under("DOK in Gebärdensprache", "Titel (Audiodeskription)"),
+        Variant::AudioDescription
+    );
+    assert_eq!(
+        variant_under("DOK in Gebärdensprache", "Titel (OV)"),
+        Variant::Original
+    );
 }

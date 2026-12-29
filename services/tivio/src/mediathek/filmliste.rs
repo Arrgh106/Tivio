@@ -42,6 +42,7 @@ mod col {
     pub const CHANNEL: usize = 0;
     pub const TOPIC: usize = 1;
     pub const TITLE: usize = 2;
+    pub const DATE: usize = 3;
     pub const DURATION: usize = 5;
     pub const DESCRIPTION: usize = 7;
     pub const URL: usize = 8;
@@ -78,6 +79,8 @@ pub struct Entry {
     /// `Tatort: Lucys Geburtstag` where the others list `Lucys Geburtstag`).
     pub key_episode: String,
     pub year: Option<u16>,
+    /// The broadcast date (column `Datum`).
+    pub aired: Option<jiff::civil::Date>,
     pub duration_secs: u32,
     pub geo: GeoScope,
     pub variant: Variant,
@@ -186,10 +189,13 @@ impl Inherit {
         {
             return None;
         }
-        let (variant, _) = variant_of(title);
         let base = normalize::strip_suffixes(title);
         let key_title = normalize::key(&base);
         let key_topic = normalize::key(&self.topic);
+        let variant = match variant_of(title).0 {
+            Variant::Normal => topic_variant(&key_topic),
+            marked => marked,
+        };
         let key_episode = episode_key(&base, &key_topic, &key_title);
         let url = f[col::URL].clone();
         Some(Entry {
@@ -198,6 +204,7 @@ impl Inherit {
             subtitle: Some(f[col::SUBTITLE].clone()).filter(|s| !s.is_empty()),
             geo: GeoScope::parse(&f[col::GEO], &self.channel),
             year: year_of(title, &f[col::DESCRIPTION]),
+            aired: parse_date(&f[col::DATE]),
             channel: self.channel.clone(),
             topic: self.topic.clone(),
             title: title.clone(),
@@ -220,6 +227,13 @@ fn episode_key(base: &str, key_topic: &str, key_title: &str) -> String {
         return normalize::key(tail);
     }
     key_title.to_owned()
+}
+
+/// `DD.MM.YYYY` as a date.
+fn parse_date(s: &str) -> Option<jiff::civil::Date> {
+    let (day, rest) = s.split_once('.')?;
+    let (month, year) = rest.split_once('.')?;
+    jiff::civil::Date::new(year.parse().ok()?, month.parse().ok()?, day.parse().ok()?).ok()
 }
 
 /// `HH:MM:SS` as seconds.
@@ -305,7 +319,37 @@ pub fn variant_of(title: &str) -> (Variant, String) {
     (variant, out.to_owned())
 }
 
-/// Of two variants named in one title the one that sets the stream furthest
+/// The cut a topic (as [`normalize::key`]) names, for entries whose title
+/// carries no marker: `Rundschau in Gebärdensprache`, `SRFglobal mit
+/// gesprochenen Untertiteln`. Spoken subtitles are an extra soundtrack for
+/// people who cannot read them, so they count as audio description, the
+/// closest of the variants.
+fn topic_variant(key_topic: &str) -> Variant {
+    let mut variant = Variant::Normal;
+    let mut before = "";
+    for word in key_topic.split(' ') {
+        let named = match word {
+            "gebardensprache" => Variant::SignLanguage,
+            "audiodeskription" | "horfilm" | "horfilme" | "horfassung" => Variant::AudioDescription,
+            "untertitel" | "untertiteln" if before.starts_with("gesprochen") => {
+                Variant::AudioDescription
+            }
+            "sprache"
+                if ["klar", "einfach", "leicht"]
+                    .iter()
+                    .any(|w| before.starts_with(w)) =>
+            {
+                Variant::PlainLanguage
+            }
+            _ => Variant::Normal,
+        };
+        variant = stronger(variant, named);
+        before = word;
+    }
+    variant
+}
+
+/// Of two variants named in one title or topic the one that sets the stream furthest
 /// from the normal cut: audio description, sign language, plain language,
 /// original. A combined cut must never pass as the plain one.
 fn stronger(a: Variant, b: Variant) -> Variant {

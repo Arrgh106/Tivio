@@ -789,6 +789,8 @@ pub(crate) enum SourceAnswer {
 
 /// Every source of a profile asked for one title.
 pub(crate) struct SourceSearch {
+    /// The title searched for, for the log.
+    media: String,
     /// Per assignment, in profile order: its candidates (empty when it does
     /// not have the title or failed).
     pub hits: Vec<(Assignment, Vec<StreamCandidate>)>,
@@ -834,6 +836,7 @@ impl SourceSearch {
     pub async fn drop_blocked(&mut self, state: &AppState, device: Option<IpAddr>) {
         crate::providers::mediathek::drop_blocked(
             state,
+            &self.media,
             device,
             self.hits.iter_mut().map(|(_, candidates)| candidates),
         )
@@ -977,6 +980,7 @@ async fn search_sources_in(
         })
         .collect();
     Ok(SourceSearch {
+        media: crate::providers::mediathek::media_id(media),
         hits,
         all_answered,
         aired,

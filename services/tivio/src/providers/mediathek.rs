@@ -11,7 +11,9 @@
 //! ([`StreamCandidate::geo`]); the add-on drops it for a device in another
 //! country ([`drop_blocked`]).
 
+use std::collections::HashSet;
 use std::net::IpAddr;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -23,14 +25,22 @@ use crate::geo::GeoScope;
 use crate::mediathek::facts::{self, EpisodeRequest};
 use crate::mediathek::filmliste::{Entry, Variant};
 use crate::mediathek::index::MediathekIndex;
-use crate::mediathek::matcher::{match_episode, match_movie};
+use crate::mediathek::matcher::{match_episode_explained, match_movie};
 use crate::mediathek::normalize::key;
 use crate::tmdb::{MediaKind, ScopedTmdb};
+use crate::tvdb::Credentials;
 
 /// How long the Mediathek may look a title up (TMDB, TVDB): past it, it
 /// answers "nothing found", so it never holds up the other sources' answer
 /// or turns it into "no answer" (well within [`crate::addon::SOURCE_TIMEOUT`]).
+/// An episode's facts cut off here are still fetched to the end
+/// ([`FinishFacts`]).
 pub const LOOKUP_BUDGET: Duration = Duration::from_millis(1500);
+/// How many series' facts are fetched in the background at once; a further one
+/// is left to a later request.
+const MAX_BACKGROUND_FETCHES: usize = 4;
+/// How long one background fetch may take altogether.
+const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Mediathek {
     /// The film list index ([`AppState::mediathek_index`]), the server's
@@ -55,10 +65,13 @@ impl StreamProvider for Mediathek {
                 MediaRef::Episode { .. } => self.episode(&index, m, &lang).await,
             }
         };
-        match tokio::time::timeout(LOOKUP_BUDGET, find).await {
+        let found = tokio::time::timeout(LOOKUP_BUDGET, find)
+            .await
+            .unwrap_or(Err("Zeitlimit"));
+        match found {
             Ok(entries) => Ok(candidates(&entries)),
-            Err(_) => {
-                tracing::debug!("Mediathek: Zuordnung zu langsam, nichts gefunden");
+            Err(reason) => {
+                tracing::debug!(media = %media_id(m), reason, "Mediathek: nichts gefunden");
                 Ok(Vec::new())
             }
         }
@@ -90,9 +103,9 @@ impl Mediathek {
         imdb: Option<&str>,
         tmdb: Option<u64>,
         lang: &str,
-    ) -> Vec<Entry> {
+    ) -> Result<Vec<Entry>, &'static str> {
         if !self.tmdb.enabled() {
-            return Vec::new();
+            return Err("keine Daten");
         }
         let id = match (tmdb, imdb) {
             (Some(id), _) => Some(id),
@@ -100,10 +113,10 @@ impl Mediathek {
             (None, None) => None,
         };
         let Some(id) = id else {
-            return Vec::new();
+            return Err("keine Daten");
         };
         let Some(facts) = facts::movie_facts(&self.tmdb, id, lang).await else {
-            return Vec::new();
+            return Err("keine Daten");
         };
         // TMDB's search is only asked when the year cannot decide: TMDB
         // has no year, or some entry with the title has none.
@@ -121,15 +134,32 @@ impl Mediathek {
                 }
             }
         }
-        match_movie(index, &facts, title_unique)
+        let found = match_movie(index, &facts, title_unique);
+        if !found.is_empty() {
+            return Ok(found);
+        }
+        let titled = facts
+            .titles
+            .iter()
+            .any(|t| index.by_title(&key(t)).next().is_some());
+        Err(if titled {
+            "ohne Bestätigung"
+        } else {
+            "kein Name passt"
+        })
     }
 
     /// The entries of an episode: series and episode names from TMDB (by
     /// TMDB's numbers) and TVDB (by its ids), each asked with its own ids
     /// only ([`episode_request`]). Nothing when neither can be asked.
-    async fn episode(&self, index: &MediathekIndex, m: &MediaRef, lang: &str) -> Vec<Entry> {
+    async fn episode(
+        &self,
+        index: &MediathekIndex,
+        m: &MediaRef,
+        lang: &str,
+    ) -> Result<Vec<Entry>, &'static str> {
         let MediaRef::Episode { imdb, tmdb, .. } = m else {
-            return Vec::new();
+            return Err("keine Daten");
         };
         let tmdb_series = match (self.tmdb.enabled(), tmdb, imdb) {
             (false, _, _) => None,
@@ -146,12 +176,131 @@ impl Mediathek {
             req.tvdb_series = None;
         }
         if req.tmdb_series.is_none() && req.tvdb_series.is_none() {
-            return Vec::new();
+            return Err("keine Daten");
         }
         let tvdb = creds.as_ref().map(|c| (&*self.state.tvdb, c));
-        match facts::episode_facts(&self.tmdb, tvdb, &req).await {
-            Some(facts) => match_episode(index, &facts),
-            None => Vec::new(),
+        let unfinished = FinishFacts(Some((self, creds.as_ref(), &req)));
+        let facts = facts::episode_facts(&self.tmdb, tvdb, &req).await;
+        unfinished.done();
+        let Some(facts) = facts else {
+            return Err("keine Daten");
+        };
+        match match_episode_explained(index, &facts) {
+            (_, Some(reason)) => Err(reason),
+            (found, None) => Ok(found),
+        }
+    }
+}
+
+/// The series (TMDB's and TVDB's id, language) whose facts are being fetched
+/// in the background.
+type Series = (Option<u64>, Option<u64>, String);
+
+static FETCHING: Mutex<Option<HashSet<Series>>> = Mutex::new(None);
+
+/// One series' place in [`FETCHING`], given back on drop (also when the task
+/// ends any other way than by finishing).
+struct Fetching(Series);
+
+impl Fetching {
+    /// `None` while the series is being fetched already, and while
+    /// [`MAX_BACKGROUND_FETCHES`] others are.
+    fn start(series: Series) -> Option<Self> {
+        let mut running = FETCHING.lock().unwrap_or_else(|e| e.into_inner());
+        let running = running.get_or_insert_default();
+        if running.contains(&series) {
+            return None;
+        }
+        if running.len() >= MAX_BACKGROUND_FETCHES {
+            tracing::debug!("Mediathek: zu viele Abrufe im Hintergrund, keiner mehr gestartet");
+            return None;
+        }
+        running.insert(series.clone());
+        Some(Self(series))
+    }
+}
+
+impl Drop for Fetching {
+    fn drop(&mut self) {
+        let mut running = FETCHING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(running) = running.as_mut() {
+            running.remove(&self.0);
+        }
+    }
+}
+
+/// Armed while a request waits for an episode's facts: dropped with the
+/// lookup cut off ([`LOOKUP_BUDGET`], or the add-on's own time limit), it
+/// fetches them to the end in the background, so the caches have them for the
+/// next request. One fetch per series at a time, [`MAX_BACKGROUND_FETCHES`] in
+/// all, each [`BACKGROUND_TIMEOUT`] long at most. It takes TMDB's bulk slots,
+/// so the requests being answered keep theirs.
+struct FinishFacts<'a>(Option<(&'a Mediathek, Option<&'a Credentials>, &'a EpisodeRequest)>);
+
+impl FinishFacts<'_> {
+    /// The request got its answer.
+    fn done(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for FinishFacts<'_> {
+    fn drop(&mut self) {
+        let Some((source, creds, req)) = self.0.take() else {
+            return;
+        };
+        // No runtime: it is shutting down.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let series = (req.tmdb_series, req.tvdb_series, req.lang.clone());
+        let Some(place) = Fetching::start(series) else {
+            return;
+        };
+        let tmdb = source.tmdb.in_background();
+        let tvdb = source.state.tvdb.clone();
+        let (creds, req) = (creds.cloned(), req.clone());
+        runtime.spawn(async move {
+            let _place = place;
+            let tvdb = creds.as_ref().map(|c| (&*tvdb, c));
+            let fetch = facts::episode_facts(&tmdb, tvdb, &req);
+            if !matches!(
+                tokio::time::timeout(BACKGROUND_TIMEOUT, fetch).await,
+                Ok(Some(_))
+            ) {
+                tracing::debug!("Mediathek: Folgen-Daten im Hintergrund nicht bekommen");
+            }
+        });
+    }
+}
+
+/// The title `m` asks for, for the log: its ids only.
+pub(crate) fn media_id(m: &MediaRef) -> String {
+    let title = |imdb: &Option<String>, tmdb: &Option<u64>| match (imdb, tmdb) {
+        (Some(imdb), _) => imdb.clone(),
+        (None, Some(tmdb)) => format!("tmdb:{tmdb}"),
+        (None, None) => "?".to_owned(),
+    };
+    match m {
+        MediaRef::Movie { imdb, tmdb } => title(imdb, tmdb),
+        MediaRef::Episode {
+            imdb,
+            tmdb,
+            season,
+            episode,
+            tvdb_series,
+            tvdb_episode,
+            ..
+        } => {
+            let series = match (imdb, tmdb, tvdb_series) {
+                (None, None, Some(tvdb)) => format!("tvdb:{tvdb}"),
+                _ => title(imdb, tmdb),
+            };
+            match tvdb_episode {
+                // A request by fixed id has no numbers.
+                Some(id) if *episode == 0 => format!("{series}:tvdb:{id}"),
+                _ => format!("{series}:{season}:{episode}"),
+            }
         }
     }
 }
@@ -311,6 +460,7 @@ fn number(s: &str) -> Option<u32> {
 /// answer go by this rule ([`Reach`]).
 pub(crate) async fn drop_blocked<'a>(
     state: &AppState,
+    media: &str,
     device: Option<IpAddr>,
     lists: impl IntoIterator<Item = &'a mut Vec<StreamCandidate>>,
 ) {
@@ -323,8 +473,15 @@ pub(crate) async fn drop_blocked<'a>(
         return;
     }
     let country = crate::geo::device_country(state, device).await;
+    let mut dropped = false;
     for list in &mut lists {
+        let before = list.len();
         list.retain(|c| keeps(c.geo.as_ref(), country.as_deref()));
+        dropped |= list.len() < before;
+    }
+    // Only the Mediathek's streams carry a restriction.
+    if dropped {
+        tracing::debug!(media, reason = "Geosperre", "Mediathek: Streams entfernt");
     }
 }
 
@@ -397,6 +554,7 @@ mod tests {
             key_topic: "spielfilm".into(),
             key_episode: "8 mile".into(),
             year: Some(2002),
+            aired: None,
             duration_secs: 6353,
             geo,
             variant,

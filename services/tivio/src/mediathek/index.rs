@@ -3,10 +3,10 @@
 //! builds a new index completely and swaps it in, so a reader never sees a
 //! half-built or empty one.
 //!
-//! Measured with `scripts/mediathek-measure.sh` on the list of 13.12.2026
-//! (473 MB unpacked, 77 MB packed), release build: 234 492 kept entries,
-//! 83.7 MB of heap for the index (211.7 MB when it held plain [`Entry`]
-//! values, hence the compact layout below), 7.7 s to read and build.
+//! Measured with `scripts/mediathek-measure.sh` on the list of 29.12.2026
+//! (77 MB packed), release build: 235 078 kept entries, 84.9 MB of heap for
+//! the index, 8.1 s to read and build. (Plain [`Entry`] values took 211.7 MB
+//! on the list of 13.12.2026, hence the compact layout below.)
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -62,7 +62,18 @@ struct Record {
     geo: u16,
     /// 0: unknown.
     year: u16,
+    /// Broadcast date in days since [`EPOCH`]; 0: unknown.
+    aired: u16,
     variant: Variant,
+}
+
+/// Day 0 of [`Record::aired`].
+const EPOCH: jiff::civil::Date = jiff::civil::date(1970, 1, 1);
+
+/// [`Record::aired`] of `date`; a date before 1970 counts as unknown.
+fn days(date: Option<jiff::civil::Date>) -> u16 {
+    date.and_then(|d| u16::try_from((d - EPOCH).get_days()).ok())
+        .unwrap_or(0)
 }
 
 struct Topic {
@@ -165,6 +176,7 @@ impl IndexBuilder {
             channel: u16::try_from(channel).expect("few channels"),
             geo: u16::try_from(geo).expect("few geo scopes"),
             year: e.year.unwrap_or(0),
+            aired: days(e.aired),
             variant: e.variant,
         });
         let text = &mut ix.text;
@@ -233,6 +245,29 @@ impl MediathekIndex {
         })
     }
 
+    /// Entries of the series `series_key`: those whose topic key is it (`true`,
+    /// exact) and those whose topic key starts with it and a space (`Tatort
+    /// aus Österreich` for `tatort`; `false`).
+    pub fn by_series<'a>(
+        &'a self,
+        series_key: &str,
+    ) -> impl Iterator<Item = (Entry, bool)> + use<'a> {
+        // Several listed topics can share one key.
+        let mut keys: Vec<(&'a str, bool)> = self
+            .topics
+            .iter()
+            .filter_map(|t| {
+                let rest = t.key.strip_prefix(series_key)?;
+                (!series_key.is_empty() && (rest.is_empty() || rest.starts_with(' ')))
+                    .then_some((t.key.as_str(), rest.is_empty()))
+            })
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        keys.into_iter()
+            .flat_map(move |(key, exact)| self.by_topic(key).map(move |e| (e, exact)))
+    }
+
     fn matching<'a>(
         &'a self,
         list: &'a [(u64, u32)],
@@ -279,6 +314,8 @@ impl MediathekIndex {
             key_topic: topic.key.clone(),
             key_episode,
             year: Some(r.year).filter(|&y| y != 0),
+            aired: (r.aired != 0)
+                .then(|| EPOCH.saturating_add(jiff::Span::new().days(i64::from(r.aired)))),
             duration_secs: r.duration_secs,
             geo: self.geos[usize::from(r.geo)].clone(),
             variant: r.variant,
