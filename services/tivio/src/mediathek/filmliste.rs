@@ -189,10 +189,13 @@ impl Inherit {
         {
             return None;
         }
-        let (variant, _) = variant_of(title);
         let base = normalize::strip_suffixes(title);
         let key_title = normalize::key(&base);
         let key_topic = normalize::key(&self.topic);
+        let variant = match variant_of(title).0 {
+            Variant::Normal => topic_variant(&key_topic),
+            marked => marked,
+        };
         let key_episode = episode_key(&base, &key_topic, &key_title);
         let url = f[col::URL].clone();
         Some(Entry {
@@ -316,7 +319,37 @@ pub fn variant_of(title: &str) -> (Variant, String) {
     (variant, out.to_owned())
 }
 
-/// Of two variants named in one title the one that sets the stream furthest
+/// The cut a topic (as [`normalize::key`]) names, for entries whose title
+/// carries no marker: `Rundschau in Gebärdensprache`, `SRFglobal mit
+/// gesprochenen Untertiteln`. Spoken subtitles are an extra soundtrack for
+/// people who cannot read them, so they count as audio description, the
+/// closest of the variants.
+fn topic_variant(key_topic: &str) -> Variant {
+    let mut variant = Variant::Normal;
+    let mut before = "";
+    for word in key_topic.split(' ') {
+        let named = match word {
+            "gebardensprache" => Variant::SignLanguage,
+            "audiodeskription" | "horfilm" | "horfilme" | "horfassung" => Variant::AudioDescription,
+            "untertitel" | "untertiteln" if before.starts_with("gesprochen") => {
+                Variant::AudioDescription
+            }
+            "sprache"
+                if ["klar", "einfach", "leicht"]
+                    .iter()
+                    .any(|w| before.starts_with(w)) =>
+            {
+                Variant::PlainLanguage
+            }
+            _ => Variant::Normal,
+        };
+        variant = stronger(variant, named);
+        before = word;
+    }
+    variant
+}
+
+/// Of two variants named in one title or topic the one that sets the stream furthest
 /// from the normal cut: audio description, sign language, plain language,
 /// original. A combined cut must never pass as the plain one.
 fn stronger(a: Variant, b: Variant) -> Variant {

@@ -480,3 +480,60 @@ fn counter_numbers_need_season_and_episode() {
     assert_eq!(n("X (2026)", "Serie Staffel 4"), None);
     assert_eq!(n("X (1/2)", "Meisterstaffel 4"), None);
 }
+
+fn variant_under(topic: &str, title: &str) -> Variant {
+    let list = format!(
+        r#"{{"Filmliste":["x"],"X":["SRF","{topic}","{title}","","","01:00:00","","","https://a/b.mp4","","","","","","","","","","",""]}}"#
+    );
+    let mut entries = Vec::new();
+    read_filmliste(list.as_bytes(), |e| entries.push(e)).unwrap();
+    assert_eq!(entries.len(), 1, "{topic:?} {title:?}");
+    entries[0].variant
+}
+
+#[test]
+fn a_topic_naming_a_cut_sets_the_variant() {
+    use Variant::{AudioDescription, PlainLanguage, SignLanguage};
+    for (topic, variant) in [
+        ("Rundschau in Gebärdensprache", SignLanguage),
+        ("Einsatz im Tierspital mit Gebärdensprache", SignLanguage),
+        ("Wahlen (Gebärdensprache)", SignLanguage),
+        ("Gebärdensprache", SignLanguage),
+        ("SRFglobal mit gesprochenen Untertiteln", AudioDescription),
+        ("DOK mit gesprochene Untertitel", AudioDescription),
+        ("Tatort mit Audiodeskription", AudioDescription),
+        ("Hörfilm", AudioDescription),
+        ("Filme als Hörfassung", AudioDescription),
+        ("Nachrichten in Einfacher Sprache", PlainLanguage),
+        ("Filme in klarer Sprache", PlainLanguage),
+        ("Klare Sprache", PlainLanguage),
+        ("Magazin in leichter Sprache", PlainLanguage),
+    ] {
+        assert_eq!(variant_under(topic, "Titel"), variant, "{topic}");
+    }
+}
+
+#[test]
+fn an_ordinary_topic_stays_normal() {
+    for topic in [
+        "Die Sprache der Tiere",
+        "Sprache",
+        "Untertitelung",
+        "Städte am Meer - Originale Sprachfassungen",
+        "Österreichs Originale",
+    ] {
+        assert_eq!(variant_under(topic, "Titel"), Variant::Normal, "{topic}");
+    }
+}
+
+#[test]
+fn a_cut_marker_in_the_title_wins_over_the_topic() {
+    assert_eq!(
+        variant_under("DOK in Gebärdensprache", "Titel (Audiodeskription)"),
+        Variant::AudioDescription
+    );
+    assert_eq!(
+        variant_under("DOK in Gebärdensprache", "Titel (OV)"),
+        Variant::Original
+    );
+}
