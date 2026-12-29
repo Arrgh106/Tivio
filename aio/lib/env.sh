@@ -70,3 +70,18 @@ validate_proxy_mode() {
     esac
 }
 
+
+# tivio_check_log_setting FILE: FILE holds KEY=value lines, later ones win.
+# An empty RUST_LOG, or one with other characters than a log filter has
+# (warned about, the value not printed), is removed from FILE.
+tivio_check_log_setting() {
+    log_setting_value=$(grep '^RUST_LOG=' "$1" | tail -n 1 | cut -d= -f2-)
+    case "$log_setting_value" in
+        "") ;;
+        *[!A-Za-z0-9_=,:.-]*) echo "tivio-aio: warning: ignoring RUST_LOG: only letters, digits and _ = , : . - are allowed" >&2 ;;
+        *) return 0 ;;
+    esac
+    # grep's status 1: no line is left.
+    grep -v '^RUST_LOG=' "$1" > "$1.checked" || [ "$?" -eq 1 ]
+    mv "$1.checked" "$1"
+}

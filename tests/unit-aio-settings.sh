@@ -209,6 +209,51 @@ grep -q '^tivio_derive_public_settings "$(user_value TIVIO_PROXY_MODE)" "$(user_
     grep -q '^tivio_derived_settings > "$work/derived"$' "$INIT" &&
     pass "init derives through tivio_derive_public_settings" || fail "init does not call tivio_derive_public_settings / tivio_derived_settings"
 
+# RUST_LOG (tivio_check_log_setting, aio/lib/env.sh): the effective value
+# stays when it has only the characters of a log filter, else it is dropped
+# from the merged settings with a warning (never printing the value).
+LOG_WORK=$(mktemp -d "${TMPDIR:-/tmp}/tivio-aio-settings.XXXXXX")
+trap 'rm -rf "$LOG_WORK"' EXIT
+
+# log_setting VALUE...: the RUST_LOG lines left after the check (one input
+# line per VALUE, later ones win); the warnings in $LOG_WORK/warnings.
+log_setting() {
+    {
+        echo "TIVIO_TIMEZONE=Europe/Berlin"
+        printf 'RUST_LOG=%s\n' "$@"
+    } > "$LOG_WORK/all"
+    tivio_check_log_setting "$LOG_WORK/all" 2> "$LOG_WORK/warnings" || return 1
+    grep -qx 'TIVIO_TIMEZONE=Europe/Berlin' "$LOG_WORK/all" || return 1
+    grep '^RUST_LOG=' "$LOG_WORK/all" | tail -n 1
+}
+
+for good in "info" "tivio=debug" "warn,tivio::addon=trace,sqlx=warn" "tower_http.x=debug,h2-x=off"; do
+    if result=$(log_setting "$good") && [ "$result" = "RUST_LOG=$good" ] && [ ! -s "$LOG_WORK/warnings" ]; then
+        pass "RUST_LOG kept: $good"
+    else
+        fail "RUST_LOG kept: $good: got [$result]"
+    fi
+done
+for bad in '$(touch /tmp/x)' 'tivio=debug;reboot' '`id`' "a'b" 'tivio = debug' 'info|x' 'a\b'; do
+    result=$(log_setting "$bad") || true
+    if [ -z "$result" ] && grep -q 'warning: ignoring RUST_LOG' "$LOG_WORK/warnings" &&
+        ! grep -Fq -- "$bad" "$LOG_WORK/warnings"; then
+        pass "RUST_LOG rejected: $bad"
+    else
+        fail "RUST_LOG rejected: $bad: got [$result]"
+    fi
+done
+result=$(log_setting "") || true
+[ -z "$result" ] && [ ! -s "$LOG_WORK/warnings" ] &&
+    pass "empty RUST_LOG is not written" || fail "empty RUST_LOG: got [$result]"
+result=$(log_setting "tivio=debug" "") || true
+[ -z "$result" ] && pass "a later empty RUST_LOG wins" || fail "later empty RUST_LOG: got [$result]"
+result=$(log_setting '$(id)' "tivio=debug") || true
+[ "$result" = "RUST_LOG=tivio=debug" ] && [ ! -s "$LOG_WORK/warnings" ] &&
+    pass "only the effective RUST_LOG is checked" || fail "effective RUST_LOG: got [$result]"
+grep -q '^tivio_check_log_setting "$work/all"$' "$INIT" &&
+    pass "init checks RUST_LOG" || fail "init does not call tivio_check_log_setting"
+
 if [ "$failures" -ne 0 ]; then
     echo "unit-aio-settings: $failures FAILED" >&2
     exit 1
