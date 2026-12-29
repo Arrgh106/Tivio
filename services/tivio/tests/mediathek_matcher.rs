@@ -760,9 +760,75 @@ fn runtime_alone_does_not_confirm_a_topic_suffix_without_the_series_head() {
     let mut f = episode(&["Tatort"], &["Team - 1 - X"], None);
     f.runtime_min = vec![88];
     assert!(match_episode(&idx, &f).is_empty());
-    // A date still confirms.
+    // A date still confirms (5300 s is within 35 % of 88 minutes).
     f.first_aired = vec![date(2026, 12, 20)];
     assert_eq!(urls(&match_episode(&idx, &f)), ["doc"]);
+}
+
+#[test]
+fn a_contradicting_runtime_vetoes_a_date_confirmation() {
+    // A 30 minute documentary aired right after a new Tatort of the same name.
+    let mut e = made(
+        "ZDF",
+        "Tatort Syrien",
+        "X",
+        None,
+        1800,
+        Variant::Normal,
+        "doc",
+    );
+    e.aired = Some(date(2026, 12, 20));
+    let idx = MediathekIndex::new([e]);
+    let mut f = episode(&["Tatort"], &["Team - 1 - X"], None);
+    f.first_aired = vec![date(2026, 12, 20)];
+    f.runtime_min = vec![88];
+    assert!(match_episode(&idx, &f).is_empty());
+    // One known runtime that fits lifts the veto.
+    f.runtime_min = vec![88, 30];
+    assert_eq!(urls(&match_episode(&idx, &f)), ["doc"]);
+    // Without any known runtime the date confirms as before.
+    f.runtime_min.clear();
+    assert_eq!(urls(&match_episode(&idx, &f)), ["doc"]);
+}
+
+#[test]
+fn the_runtime_veto_is_35_percent_and_covers_numbers() {
+    // 100 minutes: 65 to 135 minutes pass.
+    let mut f = episode(&["Die Rosenheim-Cops"], &["Mord"], None);
+    f.numbers = vec![(1, 2)];
+    f.runtime_min = vec![100];
+    let hit = |secs| {
+        let e = made(
+            "ZDF",
+            "Die Rosenheim-Cops Staffel 1",
+            "Die Rosenheim-Cops (2/25): Mord",
+            None,
+            secs,
+            Variant::Normal,
+            "u",
+        );
+        !match_episode(&MediathekIndex::new([e]), &f).is_empty()
+    };
+    assert!(hit(3900));
+    assert!(hit(8100));
+    assert!(!hit(3899));
+    assert!(!hit(8101));
+}
+
+#[test]
+fn the_runtime_veto_leaves_strict_matches_alone() {
+    let idx = MediathekIndex::new([made(
+        "ARD",
+        "Tatort",
+        "X",
+        None,
+        1800,
+        Variant::Normal,
+        "strict",
+    )]);
+    let mut f = episode(&["Tatort"], &["X"], None);
+    f.runtime_min = vec![88];
+    assert_eq!(urls(&match_episode(&idx, &f)), ["strict"]);
 }
 
 #[test]

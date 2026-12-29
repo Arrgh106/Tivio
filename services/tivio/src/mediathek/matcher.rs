@@ -245,6 +245,9 @@ fn why_no_hit(
 /// Largest relative deviation of an entry's duration from an episode's
 /// runtime (schedules and credits vary more than with movies).
 const EPISODE_RUNTIME_TOLERANCE: f64 = 0.15;
+/// A duration further than this from every known runtime of the episode is
+/// another programme, whatever its date or numbers say.
+const EPISODE_RUNTIME_VETO: f64 = 0.35;
 /// How many days after the episode's first airing a broadcast still confirms
 /// it (the film list keeps recent broadcasts).
 const AIRED_WINDOW_DAYS: i64 = 14;
@@ -289,7 +292,9 @@ fn shared_names<'a>(candidates: &[String], names: impl Iterator<Item = &'a Name>
 /// nowhere, and under a topic with a suffix only when the title's head names
 /// the series), by its `Staffel S` and `(E/N)` (see
 /// [`counter_numbers`]) being the episode's numbers, or by a broadcast up to
-/// [`AIRED_WINDOW_DAYS`] after a first airing. `None` without confirmation.
+/// [`AIRED_WINDOW_DAYS`] after a first airing. `None` without confirmation,
+/// and whatever else confirms when the duration is outside
+/// [`EPISODE_RUNTIME_VETO`] of every known runtime.
 ///
 /// Two-parters: a name and an entry counting different parts never match,
 /// and a part (`(2/2)`) only matches a name without counter by its numbers.
@@ -301,6 +306,16 @@ fn relaxed(
     f: &EpisodeFacts,
     series: &[String],
 ) -> Option<Vec<String>> {
+    let duration = f64::from(e.duration_secs);
+    let runs_within = |tolerance: f64| {
+        f.runtime_min.iter().any(|&m| {
+            let runtime = f64::from(m) * 60.0;
+            (duration - runtime).abs() <= runtime * tolerance
+        })
+    };
+    if !f.runtime_min.is_empty() && !runs_within(EPISODE_RUNTIME_VETO) {
+        return None;
+    }
     let by_numbers = counter_numbers(title, &e.topic).is_some_and(|n| f.numbers.contains(&n));
     let entry_part = part_counter(title);
     let fitting = names.iter().filter(|name| match (name.part, entry_part) {
@@ -319,13 +334,7 @@ fn relaxed(
     // `Tatort Syrien` documentary).
     let year_compared = e.year.is_some() || f.years.is_empty();
     let own_series = series.contains(&e.key_topic) || head_names_series(title, series);
-    let duration = f64::from(e.duration_secs);
-    let by_runtime = year_compared
-        && own_series
-        && f.runtime_min.iter().any(|&m| {
-            let runtime = f64::from(m) * 60.0;
-            (duration - runtime).abs() <= runtime * EPISODE_RUNTIME_TOLERANCE
-        });
+    let by_runtime = year_compared && own_series && runs_within(EPISODE_RUNTIME_TOLERANCE);
     let by_date = e.aired.is_some_and(|day| {
         f.first_aired.iter().any(|&first| {
             let last = first.saturating_add(jiff::Span::new().days(AIRED_WINDOW_DAYS));
