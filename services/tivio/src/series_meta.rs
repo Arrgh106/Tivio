@@ -22,7 +22,15 @@
 //! rejected or unreadable access) and past [`META_BUDGET`] the last list
 //! TVDB gave for the series is served, for up to [`LAST_GOOD_TTL`]; also
 //! when the access was removed, so the episode ids do not flip to TMDB's.
-//! Without one there is no meta ([`MetaError`]): the add-on answers 404.
+//! Without one there is no meta ([`MetaError`]): the add-on answers 503
+//! (404 for a series neither TVDB nor TMDB knows).
+//!
+//! One lookup per series and language runs at a time; requests for it
+//! wait for that one. One past [`META_BUDGET`] (TVDB still answering, e.g.
+//! a series with hundreds of episodes) is no failure: the request gets the
+//! last good list or 503, the lookup goes on in the background (at most
+//! [`MAX_CONTINUATIONS`] at once, each [`CONTINUATION_LIMIT`] at most) and
+//! caches its outcome as any other, so a later request gets the list.
 //!
 //! A `tmdb:<id>` series is looked up at TVDB through TMDB's `external_ids`
 //! ([`crate::tmdb_discover::tvdb_for_tmdb_series`]); with a TVDB id it gets
@@ -39,6 +47,7 @@
 //! left out. No key, token or address reaches logs or answers.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -72,6 +81,11 @@ pub const FAILURE_TTL: Duration = Duration::from_secs(120);
 pub const LAST_GOOD_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Entries kept in memory at most (per cache).
 const MAX_CACHED: usize = 2_000;
+/// Lookups going on past [`META_BUDGET`] in the background, at most (all
+/// series together); beyond that one past the budget ends there.
+const MAX_CONTINUATIONS: usize = 4;
+/// A lookup going on in the background ends after this long at most.
+const CONTINUATION_LIMIT: Duration = Duration::from_secs(60);
 /// TVDB's attribution, shown by the app on the series page (licence).
 pub const ATTRIBUTION: &str = "Daten von TheTVDB.com";
 pub const ATTRIBUTION_URL: &str = "https://thetvdb.com";
@@ -130,7 +144,8 @@ pub fn video_id(series_key: &SeriesKey, tvdb_episode: u64) -> String {
     format!("{}:tvdb:{tvdb_episode}", series_key.as_id())
 }
 
-/// Why there is no meta (the add-on answers 404 for all of them).
+/// Why there is no meta (the add-on answers 503 for
+/// [`MetaError::Unavailable`], else 404).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum MetaError {
     /// No TVDB access stored, or it does not open.
@@ -244,6 +259,93 @@ static META: Mutex<Option<TtlCache<MetaKey, Cached>>> = Mutex::new(None);
 static LAST_GOOD: Mutex<Option<TtlCache<MetaKey, Arc<Built>>>> = Mutex::new(None);
 static AVAILABLE: Mutex<Option<TtlCache<AvailableKey, Arc<HashSet<u64>>>>> = Mutex::new(None);
 
+/// A lookup running for a cache key ([`shared`]).
+struct Running {
+    /// Tells this lookup from a later one for the same key.
+    id: u64,
+    outcome: tokio::sync::watch::Receiver<Option<Result<Arc<Built>, MetaError>>>,
+}
+
+/// The lookups running, at most one per cache key. Dropped by [`forget`],
+/// [`forget_all`] and [`forget_key`]: a lookup no longer listed caches
+/// nothing (it might hold an outdated order), and the next request starts
+/// a new one.
+static RUNNING: Mutex<Option<HashMap<MetaKey, Running>>> = Mutex::new(None);
+static NEXT_LOOKUP: AtomicU64 = AtomicU64::new(0);
+/// Lookups going on past the budget in the background ([`Continuation`]).
+static CONTINUING: AtomicUsize = AtomicUsize::new(0);
+
+fn with_running<R>(f: impl FnOnce(&mut HashMap<MetaKey, Running>) -> R) -> R {
+    let mut guard = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    f(guard.get_or_insert_with(HashMap::new))
+}
+
+/// The [`RUNNING`] entry of one lookup task. The task ends through
+/// [`RunningMarker::finish`]; when it ends any other way (a panic, dropped
+/// with the runtime) the entry goes on drop, so the key is never blocked.
+struct RunningMarker {
+    /// `None` once finished.
+    key: Option<MetaKey>,
+    id: u64,
+}
+
+impl RunningMarker {
+    /// Caches `cached` for its TTL (if any) and removes the entry under the
+    /// lock of [`RUNNING`]; nothing is cached when the entry was dropped
+    /// ([`forget`]) or belongs to a later lookup.
+    fn finish(mut self, cached: Option<(Cached, Duration)>) {
+        let Some(key) = self.key.take() else {
+            return;
+        };
+        with_running(|running| {
+            if running.get(&key).is_none_or(|r| r.id != self.id) {
+                return;
+            }
+            running.remove(&key);
+            if let Some((cached, ttl)) = cached {
+                with_cache(&META, |c| c.insert(key, cached, ttl, Instant::now()));
+            }
+        });
+    }
+}
+
+impl Drop for RunningMarker {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            with_running(|running| {
+                if running.get(&key).is_some_and(|r| r.id == self.id) {
+                    running.remove(&key);
+                }
+            });
+        }
+    }
+}
+
+/// A place for a lookup going on past the budget; freed on drop (also on
+/// a panic or an abort).
+struct Continuation;
+
+impl Continuation {
+    /// A place, unless [`MAX_CONTINUATIONS`] are taken.
+    fn take() -> Option<Continuation> {
+        // Taken first, so two at once never both get the last place.
+        let slot = Continuation;
+        (CONTINUING.fetch_add(1, Ordering::AcqRel) < MAX_CONTINUATIONS).then_some(slot)
+    }
+}
+
+impl Drop for Continuation {
+    fn drop(&mut self) {
+        CONTINUING.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Lookups going on past the budget right now (for tests).
+#[doc(hidden)]
+pub fn continuing() -> usize {
+    CONTINUING.load(Ordering::Acquire)
+}
+
 fn with_cache<K: Eq + std::hash::Hash + Clone, V: Clone, R>(
     cache: &Mutex<Option<TtlCache<K, V>>>,
     f: impl FnOnce(&mut TtlCache<K, V>) -> R,
@@ -260,6 +362,8 @@ pub fn forget(tvdb_series: u64) {
         c.retain(|_, cached| cached.tvdb.is_some_and(|s| s != tvdb_series))
     });
     with_cache(&AVAILABLE, |c| c.retain(|(s, _), _| *s != tvdb_series));
+    // A running lookup does not know its series yet, it might be this one.
+    with_running(HashMap::clear);
 }
 
 /// Drops every cached list and availability (Root's "Alle neu erkennen"),
@@ -267,6 +371,7 @@ pub fn forget(tvdb_series: u64) {
 pub fn forget_all() {
     with_cache(&META, |c| c.retain(|_, _| false));
     with_cache(&AVAILABLE, |c| c.retain(|_, _| false));
+    with_running(HashMap::clear);
     crate::series_meta_tmdb::forget_all();
 }
 
@@ -283,6 +388,7 @@ pub fn forget_last_good() {
 pub fn forget_key(series_key: &SeriesKey) {
     let id = series_key.as_id();
     with_cache(&META, |c| c.retain(|(key, _), _| *key != id));
+    with_running(|running| running.retain(|(key, _), _| *key != id));
 }
 
 /// How much longer the list of `series_key` in `tvdb_lang` (`deu`) stays
@@ -444,7 +550,10 @@ async fn order_until(
     series_order::effective_until(state, tvdb_series, imdb, until).await
 }
 
-/// The shared list of a series, cached.
+/// The shared list of a series, cached. One lookup per cache key runs at
+/// a time ([`RUNNING`]); a request waits for it until `deadline` plus
+/// [`GRACE`] at most, then gets the last good list or
+/// [`MetaError::Unavailable`] while the lookup goes on ([`lookup`]).
 async fn shared(
     state: &AppState,
     series_key: &SeriesKey,
@@ -460,14 +569,149 @@ async fn shared(
         Ok(None) => return last_good_or(&cache_key, MetaError::NoAccess),
         Err(_) => return last_good_or(&cache_key, MetaError::Unavailable),
     };
-    if let Some(hit) = with_cache(&META, |c| c.get(&cache_key, Instant::now())) {
-        return hit.result;
-    }
-    let fresh = fresh(state, &creds, series_key, lang, deadline);
-    let (tvdb, result) = match tokio::time::timeout_at((deadline + GRACE).into(), fresh).await {
-        Ok(outcome) => outcome,
-        Err(_) => (None, Err(MetaError::Unavailable)),
+    // Under the lock of the running lookups: a lookup ends by caching its
+    // outcome and leaving them under the same lock, so it is found either
+    // running or cached.
+    let mut outcome = {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        let running = running.get_or_insert_with(HashMap::new);
+        if let Some(hit) = with_cache(&META, |c| c.get(&cache_key, Instant::now())) {
+            return hit.result;
+        }
+        match running.get(&cache_key) {
+            Some(lookup) => lookup.outcome.clone(),
+            None => {
+                let id = NEXT_LOOKUP.fetch_add(1, Ordering::Relaxed);
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                running.insert(
+                    cache_key.clone(),
+                    Running {
+                        id,
+                        outcome: rx.clone(),
+                    },
+                );
+                let marker = RunningMarker {
+                    key: Some(cache_key.clone()),
+                    id,
+                };
+                let (state, series_key) = (state.clone(), series_key.clone());
+                tokio::spawn(async move {
+                    let outcome = lookup(&state, &creds, &series_key, lang, deadline, marker).await;
+                    // Nobody waiting any more is fine.
+                    let _ = tx.send(Some(outcome));
+                });
+                rx
+            }
+        }
     };
+    let waited =
+        tokio::time::timeout_at((deadline + GRACE).into(), outcome.wait_for(Option::is_some)).await;
+    match waited {
+        Ok(Ok(done)) => match done.clone() {
+            // Settled with the last good list already, if there was one.
+            Some(result @ (Ok(_) | Err(MetaError::NoAccess | MetaError::NotFound))) => result,
+            // A failure (with no last good list then), or past the budget
+            // without a place in the background.
+            Some(Err(MetaError::Unavailable)) | None => late(&cache_key),
+        },
+        // Past the budget (the lookup goes on), or the lookup ended without
+        // an outcome (a panic, the runtime shutting down).
+        Ok(Err(_)) | Err(_) => late(&cache_key),
+    }
+}
+
+/// No list within the budget: the last good list of `cache_key`, else
+/// [`MetaError::Unavailable`]. Not cached (the lookup caches its outcome).
+fn late(cache_key: &MetaKey) -> Result<Arc<Built>, MetaError> {
+    match with_cache(&LAST_GOOD, |c| c.get(cache_key, Instant::now())) {
+        Some(old) => {
+            tracing::info!("Serien-Meta: über dem Zeitlimit, letzter guter Stand");
+            Ok(old)
+        }
+        None => Err(MetaError::Unavailable),
+    }
+}
+
+/// The lookup of `series_key` for [`shared`]: [`fresh`] within the
+/// request's budget; past it (TVDB still answering) once more as a
+/// continuation of at most [`CONTINUATION_LIMIT`] in the background (its
+/// TVDB lookups already running are joined, [`crate::tvdb`]), unless
+/// [`MAX_CONTINUATIONS`] are running. The outcome is cached as before, a
+/// failure for [`FAILURE_TTL`]; only running out of the budget without a
+/// continuation is not cached.
+async fn lookup(
+    state: &AppState,
+    creds: &Credentials,
+    series_key: &SeriesKey,
+    lang: Lang,
+    deadline: Instant,
+    marker: RunningMarker,
+) -> Result<Arc<Built>, MetaError> {
+    let first = tokio::time::timeout_at(
+        (deadline + GRACE).into(),
+        fresh(state, creds, series_key, lang, deadline),
+    )
+    .await;
+    let outcome = match first {
+        // TVDB's lookups give up at the deadline ([`TvdbError::Unreachable`])
+        // while they go on: no answer yet, not a failure.
+        Ok((_, Err(MetaError::Unavailable))) if Instant::now() >= deadline => None,
+        Ok(outcome) => Some(outcome),
+        Err(_) => None,
+    };
+    let outcome = match outcome {
+        Some(outcome) => Some(outcome),
+        None => match Continuation::take() {
+            Some(slot) => {
+                tracing::info!(
+                    series = %series_key.as_id(),
+                    "Serien-Meta: über dem Zeitlimit, Abruf läuft im Hintergrund weiter"
+                );
+                let until = Instant::now() + CONTINUATION_LIMIT;
+                let outcome = tokio::time::timeout_at(
+                    until.into(),
+                    fresh(state, creds, series_key, lang, until),
+                )
+                .await
+                .unwrap_or((None, Err(MetaError::Unavailable)));
+                drop(slot);
+                Some(outcome)
+            }
+            None => {
+                tracing::info!(
+                    series = %series_key.as_id(),
+                    "Serien-Meta: über dem Zeitlimit, kein Platz für einen Abruf im Hintergrund"
+                );
+                None
+            }
+        },
+    };
+    match outcome {
+        Some((tvdb, result)) => {
+            let cache_key = (series_key.as_id(), lang.tvdb);
+            let (result, ttl) = settle(&cache_key, result);
+            marker.finish(Some((
+                Cached {
+                    tvdb,
+                    result: result.clone(),
+                },
+                ttl,
+            )));
+            result
+        }
+        None => {
+            marker.finish(None);
+            Err(MetaError::Unavailable)
+        }
+    }
+}
+
+/// A list as served and how long it is cached: a list also as the last good
+/// one; a failure but "not found" as the last good list, if any.
+fn settle(
+    cache_key: &MetaKey,
+    result: Result<Built, MetaError>,
+) -> (Result<Arc<Built>, MetaError>, Duration) {
     let result = result.map(Arc::new);
     let now = Instant::now();
     let mut stand_in = false;
@@ -486,7 +730,7 @@ async fn shared(
         Err(MetaError::NotFound) => Err(MetaError::NotFound),
         // Any other failure (TVDB down, rejected, too slow): the last good
         // list, kept as briefly as a failure, so TVDB is asked again soon.
-        Err(e) => match with_cache(&LAST_GOOD, |c| c.get(&cache_key, now)) {
+        Err(e) => match with_cache(&LAST_GOOD, |c| c.get(cache_key, now)) {
             Some(old) => {
                 tracing::warn!("Serien-Meta: TVDB nicht erreichbar, letzter guter Stand");
                 stand_in = true;
@@ -502,18 +746,7 @@ async fn shared(
         Ok(built) if built.order.complete && !stand_in => META_TTL,
         _ => FAILURE_TTL,
     };
-    with_cache(&META, |c| {
-        c.insert(
-            cache_key,
-            Cached {
-                tvdb,
-                result: result.clone(),
-            },
-            ttl,
-            Instant::now(),
-        )
-    });
-    result
+    (result, ttl)
 }
 
 /// The last good list of `cache_key`, else `e`. Not cached: the access is
@@ -616,7 +849,9 @@ async fn fresh_imdb(
                 return outcome;
             }
         }
-        Ok(None) => {}
+        // Without a TMDB key there is no such way: no failure (else every
+        // series TVDB does not know would be "unavailable" for good).
+        Ok(None) | Err(crate::tmdb_discover::TmdbError::NoKey) => {}
         Err(_) => return (tried.last().copied(), Err(MetaError::Unavailable)),
     }
     let last = tried.last().copied();

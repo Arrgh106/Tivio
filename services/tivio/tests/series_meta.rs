@@ -766,31 +766,179 @@ async fn meta_unknown_series_404_fast_and_remembered() {
     assert_eq!(by_tvdb, StatusCode::NOT_FOUND);
 }
 
-/// TVDB too slow: 404 after the 4 s budget, not after TVDB's 10 s.
+/// TVDB too slow: 503 with `Retry-After` after the 4 s budget, not after
+/// TVDB's 10 s, and no failure is remembered (the lookup goes on).
 #[tokio::test]
-async fn meta_slow_tvdb_404_after_4s() {
+async fn meta_slow_tvdb_503_after_4s() {
     let _lock = LOCK.lock().await;
     let tvdb = tvdb_server(Duration::from_secs(10)).await;
     let jelly = jellyfin(&dvd_library()).await;
-    let Some(s) = setup("meta_slow_tvdb_404_after_4s", &tvdb, &jelly).await else {
+    let Some(s) = setup("meta_slow_tvdb_503_after_4s", &tvdb, &jelly).await else {
         return;
     };
     set_tvdb_key(&s.pool, Some("tvdb-key")).await;
     let started = Instant::now();
-    let (status, _) = meta(&s.app, &s.key, SG1_IMDB).await;
+    let (status, retry, _) = meta_headers(&s.app, &s.key, SG1_IMDB).await;
     let elapsed = started.elapsed();
     set_tvdb_key(&s.pool, None).await;
-    // The remembered 404 must not reach the other tests.
     let remembered = cached_for(&SeriesKey::Imdb(SG1_IMDB.into()), "deu");
+    // The lookup going on must not reach the other tests.
     forget_key(&SeriesKey::Imdb(SG1_IMDB.into()));
-    assert_eq!(cached_for(&SeriesKey::Imdb(SG1_IMDB.into()), "deu"), None);
-    assert!(
-        remembered.is_some_and(|d| d <= FAILURE_TTL),
-        "{remembered:?}"
-    );
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(remembered, None);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(retry.as_deref(), Some("5"));
     assert!(elapsed >= Duration::from_millis(3900), "{elapsed:?}");
     assert!(elapsed < Duration::from_millis(4800), "{elapsed:?}");
+}
+
+/// `GET /addon/{key}/meta/series/{id}.json`: status, `Retry-After` and body.
+async fn meta_headers(app: &Router, key: &str, id: &str) -> (StatusCode, Option<String>, Value) {
+    let req = Request::builder()
+        .uri(format!("/addon/{key}/meta/series/{id}.json"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let retry = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        retry,
+        serde_json::from_slice(&body).unwrap_or(Value::Null),
+    )
+}
+
+/// How often TVDB was asked for `path`.
+async fn asked(tvdb: &MockServer, wanted: &str) -> usize {
+    tvdb.received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == wanted)
+        .count()
+}
+
+/// Waits (at most 15 s) until `done` holds.
+async fn wait_until(mut done: impl AsyncFnMut() -> bool) -> bool {
+    let until = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < until {
+        if done().await {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    done().await
+}
+
+/// TVDB's aired list takes 4.5 s (a series with hundreds of episodes; the
+/// TVDB client gives up after 5 s): two requests at once get 503 with
+/// `Retry-After` (no 404, nothing remembered), the lookup goes on in the
+/// background, once for both, and a later request gets the list.
+#[tokio::test]
+async fn meta_slow_episode_list_503_then_the_list() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let aired_path = format!("/series/{SG1}/episodes/default/deu");
+    Mock::given(method("GET"))
+        .and(path(aired_path.clone()))
+        .respond_with(tvdb_list(&aired_s1(), "deu").set_delay(Duration::from_millis(4500)))
+        .with_priority(1)
+        .mount(&tvdb)
+        .await;
+    let jelly = jellyfin(&dvd_library()).await;
+    let Some(s) = setup("meta_slow_episode_list_503_then_the_list", &tvdb, &jelly).await else {
+        return;
+    };
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let series = SeriesKey::Imdb(SG1_IMDB.into());
+    let started = Instant::now();
+    let (first, second) = tokio::join!(
+        meta_headers(&s.app, &s.key, SG1_IMDB),
+        meta_headers(&s.app, &s.key, SG1_IMDB)
+    );
+    let elapsed = started.elapsed();
+    let remembered = cached_for(&series, "deu");
+    let mut last = (StatusCode::SERVICE_UNAVAILABLE, Value::Null);
+    let done = wait_until(async || {
+        let (status, body) = meta(&s.app, &s.key, SG1_IMDB).await;
+        let ok = status == StatusCode::OK;
+        assert!(
+            ok || status == StatusCode::SERVICE_UNAVAILABLE,
+            "{status}: {body}"
+        );
+        last = (status, body);
+        ok
+    })
+    .await;
+    let aired_asked = asked(&tvdb, &aired_path).await;
+    set_tvdb_key(&s.pool, None).await;
+    let kept = cached_for(&series, "deu");
+    forget_key(&series);
+    for (status, retry, body) in [&first, &second] {
+        assert_eq!(*status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(retry.as_deref(), Some("5"));
+    }
+    assert!(elapsed < Duration::from_millis(4800), "{elapsed:?}");
+    assert_eq!(remembered, None);
+    assert!(done, "{:?}", last.0);
+    let (_, body) = last;
+    assert_eq!(body["meta"]["id"], SG1_IMDB);
+    assert_eq!(body["meta"]["videos"][0]["id"], "tt0118480:tvdb:7497869");
+    assert_eq!(body["meta"]["videos"].as_array().unwrap().len(), 21);
+    assert_eq!(aired_asked, 1);
+    assert!(kept.is_some(), "{kept:?}");
+}
+
+/// TVDB's aired list fails after 4.5 s: the lookup in the background frees
+/// its place and remembers the failure as a quick failure does (no last
+/// good list: 503, TVDB not asked again).
+#[tokio::test]
+async fn meta_failing_background_lookup_is_remembered() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let aired_path = format!("/series/{SG1}/episodes/default/deu");
+    Mock::given(method("GET"))
+        .and(path(aired_path.clone()))
+        .respond_with(ResponseTemplate::new(500).set_delay(Duration::from_millis(4500)))
+        .with_priority(1)
+        .mount(&tvdb)
+        .await;
+    let jelly = jellyfin(&dvd_library()).await;
+    let Some(s) = setup(
+        "meta_failing_background_lookup_is_remembered",
+        &tvdb,
+        &jelly,
+    )
+    .await
+    else {
+        return;
+    };
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    let series = SeriesKey::Imdb(SG1_IMDB.into());
+    let (status, retry, _) = meta_headers(&s.app, &s.key, SG1_IMDB).await;
+    let remembered = wait_until(async || cached_for(&series, "deu").is_some()).await;
+    let kept = cached_for(&series, "deu");
+    let freed = wait_until(async || tivio::series_meta::continuing() == 0).await;
+    let before = tvdb.received_requests().await.unwrap().len();
+    let started = Instant::now();
+    let (again, again_retry, _) = meta_headers(&s.app, &s.key, SG1_IMDB).await;
+    let again_elapsed = started.elapsed();
+    let after = tvdb.received_requests().await.unwrap().len();
+    set_tvdb_key(&s.pool, None).await;
+    forget_key(&series);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(retry.as_deref(), Some("5"));
+    assert!(remembered);
+    assert!(kept.is_some_and(|d| d <= FAILURE_TTL), "{kept:?}");
+    assert!(freed);
+    assert_eq!(again, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(again_retry.as_deref(), Some("5"));
+    assert!(again_elapsed < Duration::from_secs(1), "{again_elapsed:?}");
+    assert_eq!(after, before);
 }
 
 /// TVDB fails after it gave the list once (rejected access, an error,

@@ -363,9 +363,9 @@ async fn movie_meta_tmdb_down_serves_last_good() {
     let (status, again) = meta(&s.app, &s.key, "tmdb:603").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(again, first);
-    // Never seen: 404, not 5xx.
+    // Never seen: TMDB failing is no "not found", 503 (try again soon).
     let (status, _) = meta(&s.app, &s.key, "tmdb:999").await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]

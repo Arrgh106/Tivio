@@ -594,7 +594,7 @@ async fn tmdb_series_with_tvdb_uses_tvdb_list() {
 
 /// A `tt…` series TVDB's remote-id search does not find, but TMDB names its
 /// TVDB id: TVDB's list (by that id), not TMDB's. TMDB failing on that way
-/// (the IMDb lookup or `external_ids`) is no answer: 404, no TMDB list.
+/// (the IMDb lookup or `external_ids`) is no answer: 503, no TMDB list.
 #[tokio::test]
 async fn imdb_series_found_through_tmdb_tvdb_id() {
     let _lock = LOCK.lock().await;
@@ -688,8 +688,16 @@ async fn imdb_series_found_through_tmdb_tvdb_id() {
         body["meta"]["behaviorHints"]["tivio"]["attribution"],
         "Daten von TheTVDB.com"
     );
-    assert_eq!(failed_ids, StatusCode::NOT_FOUND, "{failed_ids_body}");
-    assert_eq!(failed_find, StatusCode::NOT_FOUND, "{failed_find_body}");
+    assert_eq!(
+        failed_ids,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{failed_ids_body}"
+    );
+    assert_eq!(
+        failed_find,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{failed_find_body}"
+    );
 }
 
 /// A stream by TMDB episode id: with TVDB the episode maps by its air date
@@ -779,8 +787,8 @@ async fn tmdb_failure_serves_last_good_list() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(stale_status, StatusCode::OK);
     assert_eq!(video_ids(&stale), video_ids(&body));
-    // Nothing good yet: 404, never 5xx.
-    assert_eq!(other_status, StatusCode::NOT_FOUND);
+    // Nothing good yet: TMDB failing is no "not found", 503 (try again).
+    assert_eq!(other_status, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 /// The central TMDB key becomes invalid (401) once the day is over: the
@@ -882,8 +890,9 @@ async fn tvdb_failing(remote: u16, info: u16, delay: std::time::Duration) -> Moc
 }
 
 /// TVDB failing (an error status, too slow) is no "TVDB does not know the
-/// series": no TMDB list (its ids would flip back to TVDB's later), 404 as
-/// in Teil B. Likewise TMDB failing on a `tmdb:` series' TVDB id.
+/// series": no TMDB list (its ids would flip back to TVDB's later), 503
+/// (Teil B's 404 before). Likewise TMDB failing on a `tmdb:` series' TVDB
+/// id.
 #[tokio::test]
 async fn tvdb_failure_is_no_tmdb_list() {
     let _lock = LOCK.lock().await;
@@ -921,8 +930,12 @@ async fn tvdb_failure_is_no_tmdb_list() {
         let (status, body) = meta(&s.app, &s.key, SG1_IMDB).await;
         let (by_tmdb, by_tmdb_body) = meta(&s.app, &s.key, "tmdb:4630").await;
         set_tvdb_key(&s.pool, None).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{case}: {body}");
-        assert_eq!(by_tmdb, StatusCode::NOT_FOUND, "{case}: {by_tmdb_body}");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{case}: {body}");
+        assert_eq!(
+            by_tmdb,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{case}: {by_tmdb_body}"
+        );
     }
 }
 
@@ -1246,7 +1259,7 @@ async fn imdb_series_remote_id_wins_over_stored_mapping() {
 }
 
 /// TVDB's remote-id search fails and no other way finds a TVDB series
-/// (no stored mapping, TMDB names no TVDB id): no answer (404), never
+/// (no stored mapping, TMDB names no TVDB id): no answer (503), never
 /// TMDB's list, although TMDB has one (the ids must not flip).
 #[tokio::test]
 async fn imdb_series_remote_id_failure_without_tvdb_is_no_tmdb_list() {
@@ -1297,5 +1310,5 @@ async fn imdb_series_remote_id_failure_without_tvdb_is_no_tmdb_list() {
     set_tvdb_key(&s.pool, Some("tvdb-key")).await;
     let (status, body) = meta(&s.app, &s.key, "tt0203263").await;
     set_tvdb_key(&s.pool, None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
 }
