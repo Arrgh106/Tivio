@@ -50,7 +50,8 @@ an error, if it has one.
 
 When TVDB fails, rejects the access or has not answered within **4 seconds**,
 Tivio serves the last list TVDB gave for the series (up to 7 days), also when
-the TVDB access was removed. Without one the answer is **503** with
+the TVDB access was removed (a removed access without one gets TMDB's list).
+Without a last list otherwise the answer is **503** with
 `Retry-After: <seconds>` (currently 5): the lookup goes on in the background.
 The app then shows a loading state, waits `Retry-After` seconds and asks
 again once; only if that fails as well does it fall back to its next `meta`

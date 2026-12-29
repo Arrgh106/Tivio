@@ -191,8 +191,9 @@ There are two kinds of series answers. The app tells them apart by
 - **404** without details: switch **Serve info** off, another type, an id
   of another form, an unknown key, a locked account, a title that is
   confirmed unknown (TMDB and, for series, TVDB answered that they do not
-  know it), and a missing or rejected central TMDB key **without** a last
-  good answer. 404 means “no details here”, not “try again”.
+  know it), and a missing central TMDB key **without** a last good
+  answer. A rejected key gives 404 or 503 depending on the id (an app
+  following this contract handles both). 404 means “no details here”, not “try again”.
 - **503 Service Unavailable** with `Retry-After: <seconds>` (currently 5)
   and an empty body: TMDB or TVDB failed or did not answer within
   **4 seconds**, a rejected TVDB access, or Tivio could not read its TVDB
@@ -497,7 +498,8 @@ and an empty body.
 | `catalog` | anything (switch off, unknown key, TMDB down) | 200 `{"metas": []}`, or the last good list |
 | `meta` | switch off, unknown key, locked account, title confirmed unknown | 404 |
 | `meta` | TMDB down or slower than 4 s | last good answer (7 days), else 503 + `Retry-After` |
-| `meta` | central TMDB key missing or rejected | last good answer (7 days), else 404 |
+| `meta` | central TMDB key missing | last good answer (7 days), else 404 |
+| `meta` | central TMDB key rejected | last good answer (7 days), else 404 or 503 depending on the id |
 | `meta` series with TVDB list | TVDB down, slower than 4 s or access rejected | last TVDB list (7 days), else 503 + `Retry-After` |
 | `meta` series with TVDB list | TVDB access removed | last TVDB list (7 days), else TMDB's list |
 | `subtitles` | anything | 200 `{"subtitles": []}`, or the last good list |

@@ -197,8 +197,9 @@ Es gibt zwei Arten von Serienantworten. Die App unterscheidet sie an
 - **404** ohne Details: Schalter **Infos liefern** aus, anderer Typ, ID in
   anderer Form, unbekannter Schlüssel, gesperrtes Konto, ein Titel, der
   sicher unbekannt ist (TMDB und bei Serien auch TVDB haben geantwortet,
-  dass sie ihn nicht kennen), und ein fehlender oder abgelehnter zentraler
-  TMDB-Schlüssel **ohne** letzte gute Antwort. 404 heißt „hier keine
+  dass sie ihn nicht kennen), und ein fehlender zentraler TMDB-Schlüssel
+  **ohne** letzte gute Antwort. Ein abgelehnter Schlüssel ergibt je nach ID
+  404 oder 503 (eine App nach diesem Vertrag kommt mit beidem zurecht). 404 heißt „hier keine
   Details“, nicht „später noch einmal“.
 - **503 Service Unavailable** mit `Retry-After: <Sekunden>` (derzeit 5) und
   leerem Inhalt: TMDB oder TVDB ist ausgefallen oder hat nicht binnen
@@ -520,7 +521,8 @@ leerem Inhalt.
 | `catalog` | alles (Schalter aus, unbekannter Schlüssel, TMDB weg) | 200 `{"metas": []}` oder die letzte gute Liste |
 | `meta` | Schalter aus, unbekannter Schlüssel, gesperrtes Konto, Titel sicher unbekannt | 404 |
 | `meta` | TMDB weg oder langsamer als 4 s | letzte gute Antwort (7 Tage), sonst 503 + `Retry-After` |
-| `meta` | zentraler TMDB-Schlüssel fehlt oder abgelehnt | letzte gute Antwort (7 Tage), sonst 404 |
+| `meta` | zentraler TMDB-Schlüssel fehlt | letzte gute Antwort (7 Tage), sonst 404 |
+| `meta` | zentraler TMDB-Schlüssel abgelehnt | letzte gute Antwort (7 Tage), sonst je nach ID 404 oder 503 |
 | `meta` Serie mit TVDB-Liste | TVDB weg, langsamer als 4 s oder Zugang abgelehnt | letzte TVDB-Liste (7 Tage), sonst 503 + `Retry-After` |
 | `meta` Serie mit TVDB-Liste | TVDB-Zugang entfernt | letzte TVDB-Liste (7 Tage), sonst TMDBs Liste |
 | `subtitles` | alles | 200 `{"subtitles": []}` oder die letzte gute Liste |

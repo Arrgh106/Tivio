@@ -51,7 +51,8 @@ Zugang): Die App weicht dann ohne Fehler auf ihr nächstes `meta`-Add-on aus
 
 Fällt TVDB aus, lehnt es den Zugang ab oder hat es nach **4 Sekunden** nicht
 geantwortet, liefert Tivio die letzte Liste, die TVDB für die Serie gab (bis
-zu 7 Tage), auch wenn der TVDB-Zugang entfernt wurde. Ohne sie kommt **503**
+zu 7 Tage), auch wenn der TVDB-Zugang entfernt wurde (ein entfernter Zugang
+ohne sie bekommt TMDBs Liste). Sonst kommt ohne sie **503**
 mit `Retry-After: <Sekunden>` (derzeit 5): Der Abruf läuft im Hintergrund
 weiter. Die App zeigt dann einen Ladezustand, wartet `Retry-After` Sekunden
 und fragt einmal erneut; erst wenn auch das scheitert, weicht sie auf ihr
