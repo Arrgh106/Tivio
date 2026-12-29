@@ -125,6 +125,16 @@ pub fn match_movie(idx: &MediathekIndex, f: &MovieFacts, title_unique: bool) -> 
 /// that are different parts (`(1/2)`, `(2/2)`), make the match ambiguous:
 /// nothing.
 pub fn match_episode(idx: &MediathekIndex, f: &EpisodeFacts) -> Vec<Entry> {
+    match_episode_explained(idx, f).0
+}
+
+/// [`match_episode`], and why it found nothing (`None` with entries), for the
+/// log.
+pub fn match_episode_explained(
+    idx: &MediathekIndex,
+    f: &EpisodeFacts,
+) -> (Vec<Entry>, Option<&'static str>) {
+    let nothing = |reason| (Vec::new(), Some(reason));
     let mut episodes = keys(&f.episode_titles);
     episodes.retain(|k| !is_generic_episode(k));
     let names: Vec<Name> = f
@@ -136,10 +146,13 @@ pub fn match_episode(idx: &MediathekIndex, f: &EpisodeFacts) -> Vec<Entry> {
         })
         .filter(|n| !n.candidates.is_empty())
         .collect();
-    if episodes.is_empty() && names.is_empty() {
-        return Vec::new();
-    }
     let series = keys(&f.series_titles);
+    if series.is_empty() || f.episode_titles.is_empty() {
+        return nothing("keine Daten");
+    }
+    if episodes.is_empty() && names.is_empty() {
+        return nothing("kein Name passt");
+    }
     let mut hits: Vec<Hit> = Vec::new();
     for s in &series {
         for (e, _) in idx.by_series(s) {
@@ -176,11 +189,14 @@ pub fn match_episode(idx: &MediathekIndex, f: &EpisodeFacts) -> Vec<Entry> {
             });
         }
     }
+    if hits.is_empty() {
+        return nothing(why_no_hit(idx, &series, &episodes, &names));
+    }
     if hits.iter().all(|h| h.strict) {
         // Only strict matches: as ever, one episode key.
         let distinct: HashSet<&str> = hits.iter().map(|h| h.entry.key_episode.as_str()).collect();
         if distinct.len() > 1 {
-            return Vec::new();
+            return nothing("mehrdeutig");
         }
     } else if !hits[0]
         .shared
@@ -188,13 +204,42 @@ pub fn match_episode(idx: &MediathekIndex, f: &EpisodeFacts) -> Vec<Entry> {
         .any(|c| hits.iter().all(|h| h.shared.contains(c)))
     {
         // No name that every entry left has in common.
-        return Vec::new();
+        return nothing("mehrdeutig");
     }
     let parts: HashSet<u32> = hits.iter().filter_map(|h| h.part).collect();
     if parts.len() > 1 {
-        return Vec::new();
+        return nothing("mehrdeutig");
     }
-    finish(hits.into_iter().map(|h| h.entry).collect())
+    (finish(hits.into_iter().map(|h| h.entry).collect()), None)
+}
+
+/// Why no entry passed: the index has none under the series' topics, none of
+/// those carries a name of the episode, or one does and was not confirmed
+/// (year, runtime, numbers, date).
+fn why_no_hit(
+    idx: &MediathekIndex,
+    series: &[String],
+    episodes: &[String],
+    names: &[Name],
+) -> &'static str {
+    let mut topic = false;
+    for s in series {
+        for (e, _) in idx.by_series(s) {
+            topic = true;
+            let title = strip_suffixes(&e.title);
+            let candidates = entry_episode_candidates(&title, &e.topic, series);
+            if episodes.contains(&e.key_episode)
+                || !shared_names(&candidates, names.iter()).is_empty()
+            {
+                return "ohne Bestätigung";
+            }
+        }
+    }
+    if topic {
+        "kein Name passt"
+    } else {
+        "kein Thema"
+    }
 }
 
 /// Largest relative deviation of an entry's duration from an episode's

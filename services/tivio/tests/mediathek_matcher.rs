@@ -4,7 +4,7 @@ use tivio::geo::GeoScope;
 use tivio::mediathek::facts::{EpisodeFacts, MovieFacts};
 use tivio::mediathek::filmliste::{Entry, Variant, read_filmliste};
 use tivio::mediathek::index::MediathekIndex;
-use tivio::mediathek::matcher::{match_episode, match_movie};
+use tivio::mediathek::matcher::{match_episode, match_episode_explained, match_movie};
 use tivio::mediathek::normalize::key;
 
 const SAMPLE: &str = include_str!("fixtures/mediathek/filmliste-sample.json");
@@ -793,4 +793,65 @@ fn strict_and_relaxed_hits_come_together_normal_first() {
     let got = match_episode(&sample_index(), &f);
     assert!(got.iter().all(|e| &*e.channel == "ARD"), "{:?}", urls(&got));
     assert_eq!(got.len(), 2);
+}
+
+#[test]
+fn an_empty_episode_match_names_its_reason() {
+    let idx = sample_index();
+    let reason = |f: &EpisodeFacts| {
+        let (found, reason) = match_episode_explained(&idx, f);
+        assert_eq!(found.is_empty(), reason.is_some(), "{reason:?}");
+        assert_eq!(urls(&found), urls(&match_episode(&idx, f)));
+        reason
+    };
+    let lucy = "Lucys Geburtstag";
+    assert_eq!(reason(&episode(&["Tatort"], &[lucy], None)), None);
+    assert_eq!(
+        reason(&episode(&["Tatort"], &[], None)),
+        Some("keine Daten")
+    );
+    assert_eq!(reason(&episode(&[], &[lucy], None)), Some("keine Daten"));
+    assert_eq!(
+        reason(&episode(&["Gibt es nicht"], &[lucy], None)),
+        Some("kein Thema")
+    );
+    assert_eq!(
+        reason(&episode(&["Tatort"], &["Diesen Namen gibt es nicht"], None)),
+        Some("kein Name passt")
+    );
+    // Only a core name in common, nothing to confirm it.
+    assert_eq!(
+        reason(&episode(
+            &["Tatort"],
+            &["Eisner & Fellner - 63 - Dann sind wir Helden"],
+            None
+        )),
+        Some("ohne Bestätigung")
+    );
+    // Two episodes' names.
+    assert_eq!(
+        reason(&episode(
+            &["Tatort"],
+            &[lucy, "Mord ist die beste Medizin"],
+            None
+        )),
+        Some("mehrdeutig")
+    );
+}
+
+#[test]
+fn a_rejected_year_counts_as_unconfirmed() {
+    let idx = MediathekIndex::new([made(
+        "ARD",
+        "Tatort",
+        "Der Fall",
+        Some(2024),
+        5400,
+        Variant::Normal,
+        "https://example.invalid/fall.mp4",
+    )]);
+    let (found, reason) =
+        match_episode_explained(&idx, &episode(&["Tatort"], &["Der Fall"], Some(1990)));
+    assert!(found.is_empty());
+    assert_eq!(reason, Some("ohne Bestätigung"));
 }

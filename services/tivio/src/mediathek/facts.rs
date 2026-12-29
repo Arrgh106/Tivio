@@ -181,14 +181,46 @@ pub async fn episode_facts(
     tvdb: Option<(&Tvdb, &Credentials)>,
     req: &EpisodeRequest,
 ) -> Option<EpisodeFacts> {
-    let mut facts = EpisodeFacts::default();
-    if let Some(series) = req.tmdb_series {
-        tmdb_part(tmdb, series, req, &mut facts).await;
-    }
-    if let (Some((tvdb, creds)), Some(series)) = (tvdb, req.tvdb_series) {
-        tvdb_part(tvdb, creds, series, req, &mut facts).await;
-    }
+    // Both services at once (a cold lookup of either can take long), each
+    // into its own facts; merged in a fixed order, TMDB first.
+    let (mut facts, mut from_tvdb) = (EpisodeFacts::default(), EpisodeFacts::default());
+    tokio::join!(
+        async {
+            if let Some(series) = req.tmdb_series {
+                tmdb_part(tmdb, series, req, &mut facts).await;
+            }
+        },
+        async {
+            if let (Some((tvdb, creds)), Some(series)) = (tvdb, req.tvdb_series) {
+                tvdb_part(tvdb, creds, series, req, &mut from_tvdb).await;
+            }
+        },
+    );
+    merge(&mut facts, from_tvdb);
     (!facts.series_titles.is_empty() || !facts.episode_titles.is_empty()).then_some(facts)
+}
+
+/// Adds `more` to `out`, without duplicates.
+fn merge(out: &mut EpisodeFacts, more: EpisodeFacts) {
+    for title in more.series_titles {
+        push_title(&mut out.series_titles, Some(title));
+    }
+    for title in more.episode_titles {
+        push_title(&mut out.episode_titles, Some(title));
+    }
+    push_new(&mut out.years, more.years);
+    push_new(&mut out.runtime_min, more.runtime_min);
+    push_new(&mut out.first_aired, more.first_aired);
+    push_new(&mut out.numbers, more.numbers);
+}
+
+/// Adds each of `items` unless it is there.
+fn push_new<T: PartialEq>(list: &mut Vec<T>, items: impl IntoIterator<Item = T>) {
+    for item in items {
+        if !list.contains(&item) {
+            list.push(item);
+        }
+    }
 }
 
 async fn tmdb_part(tmdb: &ScopedTmdb, series: u64, req: &EpisodeRequest, out: &mut EpisodeFacts) {
@@ -216,11 +248,7 @@ fn push_year(years: &mut Vec<u16>, date: Option<&str>) {
     let year = date
         .and_then(|d| d.trim().get(..4))
         .and_then(super::normalize::parse_year);
-    if let Some(y) = year
-        && !years.contains(&y)
-    {
-        years.push(y);
-    }
+    push_new(years, year);
 }
 
 /// Adds the runtime (minutes), the first air date (`2024-03-10`) and the
@@ -231,17 +259,10 @@ fn push_confirmations(
     date: Option<&str>,
     numbers: (u32, u32),
 ) {
-    fn push<T: PartialEq>(list: &mut Vec<T>, item: Option<T>) {
-        if let Some(item) = item
-            && !list.contains(&item)
-        {
-            list.push(item);
-        }
-    }
-    push(&mut out.runtime_min, runtime.filter(|m| *m > 0));
+    push_new(&mut out.runtime_min, runtime.filter(|m| *m > 0));
     let date = date.and_then(|d| d.trim().parse::<jiff::civil::Date>().ok());
-    push(&mut out.first_aired, date);
-    push(&mut out.numbers, Some(numbers));
+    push_new(&mut out.first_aired, date);
+    push_new(&mut out.numbers, [numbers]);
 }
 
 async fn tvdb_part(
