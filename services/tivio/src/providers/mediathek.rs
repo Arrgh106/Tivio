@@ -36,6 +36,11 @@ use crate::tvdb::Credentials;
 /// An episode's facts cut off here are still fetched to the end
 /// ([`FinishFacts`]).
 pub const LOOKUP_BUDGET: Duration = Duration::from_millis(1500);
+/// How many series' facts are fetched in the background at once; a further one
+/// is left to a later request.
+const MAX_BACKGROUND_FETCHES: usize = 4;
+/// How long one background fetch may take altogether.
+const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Mediathek {
     /// The film list index ([`AppState::mediathek_index`]), the server's
@@ -198,13 +203,20 @@ static FETCHING: Mutex<Option<HashSet<Series>>> = Mutex::new(None);
 struct Fetching(Series);
 
 impl Fetching {
-    /// `None` while the series is being fetched already.
+    /// `None` while the series is being fetched already, and while
+    /// [`MAX_BACKGROUND_FETCHES`] others are.
     fn start(series: Series) -> Option<Self> {
         let mut running = FETCHING.lock().unwrap_or_else(|e| e.into_inner());
-        running
-            .get_or_insert_default()
-            .insert(series.clone())
-            .then(|| Self(series))
+        let running = running.get_or_insert_default();
+        if running.contains(&series) {
+            return None;
+        }
+        if running.len() >= MAX_BACKGROUND_FETCHES {
+            tracing::debug!("Mediathek: zu viele Abrufe im Hintergrund, keiner mehr gestartet");
+            return None;
+        }
+        running.insert(series.clone());
+        Some(Self(series))
     }
 }
 
@@ -220,7 +232,8 @@ impl Drop for Fetching {
 /// Armed while a request waits for an episode's facts: dropped with the
 /// lookup cut off ([`LOOKUP_BUDGET`], or the add-on's own time limit), it
 /// fetches them to the end in the background, so the caches have them for the
-/// next request. One fetch per series at a time.
+/// next request. One fetch per series at a time, [`MAX_BACKGROUND_FETCHES`] in
+/// all, each [`BACKGROUND_TIMEOUT`] long at most.
 struct FinishFacts<'a>(Option<(&'a Mediathek, Option<&'a Credentials>, &'a EpisodeRequest)>);
 
 impl FinishFacts<'_> {
@@ -249,7 +262,11 @@ impl Drop for FinishFacts<'_> {
         runtime.spawn(async move {
             let _place = place;
             let tvdb = creds.as_ref().map(|c| (&*tvdb, c));
-            if facts::episode_facts(&tmdb, tvdb, &req).await.is_none() {
+            let fetch = facts::episode_facts(&tmdb, tvdb, &req);
+            if !matches!(
+                tokio::time::timeout(BACKGROUND_TIMEOUT, fetch).await,
+                Ok(Some(_))
+            ) {
                 tracing::debug!("Mediathek: Folgen-Daten im Hintergrund nicht bekommen");
             }
         });

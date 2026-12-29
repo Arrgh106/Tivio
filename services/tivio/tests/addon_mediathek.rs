@@ -973,35 +973,51 @@ async fn slow_tatort(
     details_delay: Duration,
     list_delay: Duration,
 ) -> (MockServer, MockServer) {
+    let (tmdb, tvdb) = (MockServer::start().await, MockServer::start().await);
+    mount_slow_tatort(
+        (&tmdb, &tvdb),
+        imdb,
+        (tmdb_id, tvdb_id),
+        (details_delay, list_delay),
+    )
+    .await;
+    (tmdb, tvdb)
+}
+
+/// [`slow_tatort`] on servers that may hold several of them.
+async fn mount_slow_tatort(
+    (tmdb, tvdb): (&MockServer, &MockServer),
+    imdb: &str,
+    (tmdb_id, tvdb_id): (u64, u64),
+    (details_delay, list_delay): (Duration, Duration),
+) {
     let ok = |v: Value| ResponseTemplate::new(200).set_body_json(v);
-    let tmdb = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path(format!("/3/find/{imdb}")))
         .respond_with(ok(
             json!({"movie_results": [], "tv_results": [{"id": tmdb_id}]}),
         ))
-        .mount(&tmdb)
+        .mount(tmdb)
         .await;
     Mock::given(method("GET"))
         .and(path(format!("/3/tv/{tmdb_id}")))
         .respond_with(ok(json!({"id": tmdb_id, "name": "Tatort"})).set_delay(details_delay))
-        .mount(&tmdb)
+        .mount(tmdb)
         .await;
     Mock::given(method("GET"))
         .and(path(format!("/3/tv/{tmdb_id}/external_ids")))
         .respond_with(ok(json!({"tvdb_id": tvdb_id})))
-        .mount(&tmdb)
+        .mount(tmdb)
         .await;
-    let tvdb = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/login"))
         .respond_with(ok(json!({"data": {"token": "tvdb-token"}})))
-        .mount(&tvdb)
+        .mount(tvdb)
         .await;
     Mock::given(method("GET"))
         .and(path(format!("/search/remoteid/{imdb}")))
         .respond_with(ok(json!({"data": [{"series": {"id": tvdb_id}}]})))
-        .mount(&tvdb)
+        .mount(tvdb)
         .await;
     for (lang, name, delay) in [
         ("deu", "Lucys Geburtstag", list_delay),
@@ -1015,10 +1031,9 @@ async fn slow_tatort(
                 ]}, "links": {"next": null}}))
                 .set_delay(delay),
             )
-            .mount(&tvdb)
+            .mount(tvdb)
             .await;
     }
-    (tmdb, tvdb)
 }
 
 /// The add-on over `tmdb` and `tvdb` with the sample film list and one
@@ -1070,8 +1085,21 @@ async fn requests_to(server: &MockServer, p: &str) -> usize {
         .count()
 }
 
-/// TMDB and TVDB are asked at the same time: a second each still fits the
-/// time limit, one after the other they would not.
+/// The stream list of `page`, asked again until it has a Mediathek stream (at
+/// most 10 s).
+async fn poll_for_streams(app: &Router, key: &str, page: &str) -> Vec<Value> {
+    let started = Instant::now();
+    loop {
+        let list = stream_list(app, key, page, None).await;
+        if !mediathek_streams(&list).is_empty() || started.elapsed() > Duration::from_secs(10) {
+            return list;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// TMDB and TVDB are asked at the same time: 0.8 s each still fits the time
+/// limit, one after the other they would not.
 #[tokio::test]
 async fn mediathek_asks_tmdb_and_tvdb_at_once() {
     let Some(url) = common::db_url("mediathek_asks_tmdb_and_tvdb_at_once") else {
@@ -1079,8 +1107,9 @@ async fn mediathek_asks_tmdb_and_tvdb_at_once() {
     };
     let _turn = LOCK.lock().await;
     let pool = common::pool(&url).await;
-    let second = Duration::from_secs(1);
-    let (tmdb, tvdb) = slow_tatort("tt7780001", 8801, 9801, second, second).await;
+    // Each within the time limit, both together past it.
+    let slow = Duration::from_millis(800);
+    let (tmdb, tvdb) = slow_tatort("tt7780001", 8801, 9801, slow, slow).await;
     let (app, key, central) = episode_setup(&url, &pool, &tmdb, &tvdb).await;
     let list = stream_list(&app, &key, "series/tt7780001:1:2", None).await;
     episode_teardown(&pool, central).await;
@@ -1134,14 +1163,7 @@ async fn mediathek_finishes_slow_facts_in_the_background() {
     let took = started.elapsed();
     drop(log);
 
-    let mut later = Vec::new();
-    while started.elapsed() < Duration::from_secs(10) {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        later = stream_list(&app, &key, "series/tt7780002:1:2", None).await;
-        if !mediathek_streams(&later).is_empty() {
-            break;
-        }
-    }
+    let later = poll_for_streams(&app, &key, "series/tt7780002:1:2").await;
     episode_teardown(&pool, central).await;
 
     assert!(mediathek_streams(&first).is_empty(), "{first:?}");
@@ -1179,11 +1201,16 @@ async fn mediathek_fetches_a_series_in_the_background_once() {
         stream_list(&app, &key, page, None),
         stream_list(&app, &key, page, None)
     );
-    // Past the end of the background fetch (started at 1.5 s, 3 s long).
-    tokio::time::sleep(Duration::from_millis(3600)).await;
+    // The background fetch asks as it starts.
+    let started = Instant::now();
+    while requests_to(&tmdb, "/3/tv/8803").await < 3 && started.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Time for a second one to show up, well before the first one ends.
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let details = requests_to(&tmdb, "/3/tv/8803").await;
+    let after = poll_for_streams(&app, &key, page).await;
     let lists = requests_to(&tvdb, "/series/9803/episodes/default/deu").await;
-    let after = stream_list(&app, &key, page, None).await;
     episode_teardown(&pool, central).await;
 
     assert!(mediathek_streams(&one).is_empty(), "{one:?}");
@@ -1192,4 +1219,54 @@ async fn mediathek_fetches_a_series_in_the_background_once() {
     assert_eq!(details, 3);
     assert_eq!(lists, 1);
     assert_eq!(sorted_urls(&after), lucys_geburtstag(), "{after:?}");
+}
+
+/// Only so many series are fetched in the background at once: a further one is
+/// left to a later request, when a place is free again.
+#[tokio::test]
+async fn mediathek_caps_the_background_fetches() {
+    let Some(url) = common::db_url("mediathek_caps_the_background_fetches") else {
+        return;
+    };
+    let _turn = LOCK.lock().await;
+    let pool = common::pool(&url).await;
+    let (tmdb, tvdb) = (MockServer::start().await, MockServer::start().await);
+    // Four wait for TVDB (TMDB has only four slots for requests at once), the
+    // fifth for TMDB: only a background fetch ever gets its answer.
+    for n in 1..=5 {
+        let delays = if n < 5 {
+            (Duration::ZERO, Duration::from_secs(5))
+        } else {
+            (Duration::from_secs(3), Duration::ZERO)
+        };
+        mount_slow_tatort(
+            (&tmdb, &tvdb),
+            &format!("tt779000{n}"),
+            (8810 + n, 9810 + n),
+            delays,
+        )
+        .await;
+    }
+    let (app, key, central) = episode_setup(&url, &pool, &tmdb, &tvdb).await;
+
+    let page = |n: u32| format!("series/tt779000{n}:1:2");
+    let pages = [page(1), page(2), page(3), page(4)];
+    tokio::join!(
+        stream_list(&app, &key, &pages[0], None),
+        stream_list(&app, &key, &pages[1], None),
+        stream_list(&app, &key, &pages[2], None),
+        stream_list(&app, &key, &pages[3], None),
+    );
+    let fifth = stream_list(&app, &key, &page(5), None).await;
+    // A background fetch asks as it starts.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let asked = requests_to(&tmdb, "/3/tv/8815").await;
+    // The first four end, and the fifth gets a place.
+    let later = poll_for_streams(&app, &key, &page(5)).await;
+    episode_teardown(&pool, central).await;
+
+    assert!(mediathek_streams(&fifth).is_empty(), "{fifth:?}");
+    // The request only, no background fetch.
+    assert_eq!(asked, 1);
+    assert_eq!(sorted_urls(&later), lucys_geburtstag(), "{later:?}");
 }
