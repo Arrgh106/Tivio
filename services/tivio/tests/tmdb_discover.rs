@@ -276,6 +276,9 @@ async fn stremio_id_resolves_and_persists() {
     .fetch_one(&state.db)
     .await
     .unwrap();
+    // Not left behind: other test binaries resolve tt0118480 with mocks
+    // that do not know TMDB 880001.
+    forget(&url, 880_001).await;
     assert_eq!(row, (Some("tt0118480".to_owned()), Some(72449)));
     // The mock's expect(1) is checked when it is dropped: no second request.
 }

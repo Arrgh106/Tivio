@@ -10,8 +10,9 @@
 //! The list is the same for every add-on key; it is cached per (series id,
 //! language) for [`META_TTL`], and every successful answer is kept for
 //! [`LAST_GOOD_TTL`] as the last good state, served (and kept for
-//! [`FAILURE_TTL`]) when TMDB fails. Without one there is no meta and the
-//! add-on answers 404, never 5xx. TMDB is asked with Root's central key
+//! [`FAILURE_TTL`]) when TMDB fails. Without one there is no meta: the
+//! add-on answers 503 when TMDB failed or was too slow, else (no key, a
+//! rejected key, a series TMDB does not know) 404. TMDB is asked with Root's central key
 //! ([`crate::tmdb_discover::api_key`]) in Root's language standard, else
 //! `de-DE`; no key reaches logs, errors or answers.
 //!
@@ -317,23 +318,18 @@ fn is_imdb(id: &str) -> bool {
         .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The TMDB id of the series of `series_key`.
-async fn tmdb_series(state: &AppState, series_key: &SeriesKey, key: &str) -> Shared<u64> {
+/// The TMDB id of the series of `series_key`, and whether it comes from a
+/// stored mapping (which may name a series TMDB no longer knows).
+async fn tmdb_series(state: &AppState, series_key: &SeriesKey, key: &str) -> Shared<(u64, bool)> {
     match series_key {
-        SeriesKey::Tmdb(id) => Ok(*id),
+        SeriesKey::Tmdb(id) => Ok((*id, false)),
         // The mapping a Tivio catalog stored when it gave out this id
         // (TMDB's own `external_ids`, database only) first: TMDB's IMDb
         // lookup does not find every IMDb id its titles name.
         SeriesKey::Imdb(imdb) => {
             match tmdb_discover::stored_for_imdb(state, tmdb_discover::Kind::Series, imdb).await {
-                Ok(Some(stored)) => Ok(stored.tmdb),
-                _ => state
-                    .tmdb
-                    .scoped(Some(key.to_owned()))
-                    .imdb_to_tmdb_checked(imdb, MediaKind::Series)
-                    .await
-                    .map_err(|_| MetaError::Unavailable)?
-                    .ok_or(MetaError::NotFound),
+                Ok(Some(stored)) => Ok((stored.tmdb, true)),
+                _ => imdb_lookup(state, imdb, key).await.map(|id| (id, false)),
             }
         }
         SeriesKey::Tvdb(tvdb) => {
@@ -349,19 +345,29 @@ async fn tmdb_series(state: &AppState, series_key: &SeriesKey, key: &str) -> Sha
                 .into_iter()
                 .map(|s| s.id)
                 .find(|id| *id > 0)
+                .map(|id| (id, false))
                 .ok_or(MetaError::NotFound)
         }
     }
 }
 
-/// The list fresh from TMDB.
-async fn fresh(state: &AppState, series_key: &SeriesKey, lang: &str) -> Result<Built, MetaError> {
-    let key = tmdb_discover::api_key(state).await?;
-    let tmdb = tmdb_series(state, series_key, &key).await?;
-    let iso = lang.split(['-', '_']).next().unwrap_or(lang).to_owned();
+/// TMDB's IMDb lookup (`/3/find`) for a series.
+async fn imdb_lookup(state: &AppState, imdb: &str, key: &str) -> Shared<u64> {
+    state
+        .tmdb
+        .scoped(Some(key.to_owned()))
+        .imdb_to_tmdb_checked(imdb, MediaKind::Series)
+        .await
+        .map_err(|_| MetaError::Unavailable)?
+        .ok_or(MetaError::NotFound)
+}
+
+/// `/3/tv/{tmdb}` with the appended parts; `None`: TMDB does not know it.
+async fn details(state: &AppState, tmdb: u64, lang: &str, key: &str) -> Shared<Option<Details>> {
+    let iso = lang.split(['-', '_']).next().unwrap_or(lang);
     let images = format!("{iso},null");
     let id = tmdb.to_string();
-    let details: Details = state
+    state
         .tmdb
         .get_json(
             &["3", "tv", &id],
@@ -370,11 +376,32 @@ async fn fresh(state: &AppState, series_key: &SeriesKey, lang: &str) -> Result<B
                 ("append_to_response", "external_ids,images"),
                 ("include_image_language", &images),
             ],
-            &key,
+            key,
         )
         .await
-        .map_err(|f| MetaError::from(TmdbError::from(f)))?
-        .ok_or(MetaError::NotFound)?;
+        .map_err(|f| MetaError::from(TmdbError::from(f)))
+}
+
+/// The list fresh from TMDB.
+async fn fresh(state: &AppState, series_key: &SeriesKey, lang: &str) -> Result<Built, MetaError> {
+    let key = tmdb_discover::api_key(state).await?;
+    let (mut tmdb, stored) = tmdb_series(state, series_key, &key).await?;
+    let iso = lang.split(['-', '_']).next().unwrap_or(lang).to_owned();
+    let mut found = details(state, tmdb, lang, &key).await?;
+    // A stored mapping naming a series TMDB no longer knows is a dead end:
+    // TMDB's IMDb lookup is the next way.
+    if found.is_none()
+        && stored
+        && let SeriesKey::Imdb(imdb) = series_key
+    {
+        let other = imdb_lookup(state, imdb, &key).await?;
+        if other != tmdb {
+            tmdb = other;
+            found = details(state, tmdb, lang, &key).await?;
+        }
+    }
+    let details = found.ok_or(MetaError::NotFound)?;
+    let id = tmdb.to_string();
     let mut seasons: Vec<u32> = details
         .seasons
         .iter()

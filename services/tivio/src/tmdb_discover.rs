@@ -185,23 +185,29 @@ pub async fn central_language(state: &AppState) -> String {
 }
 
 /// The key of the instance-wide lookups: Root's standard key, else
-/// `TMDB_API_KEY`.
+/// `TMDB_API_KEY`. [`TmdbError::NoKey`] only when there is neither; when
+/// Root's key cannot be read (the database) and there is no `TMDB_API_KEY`,
+/// [`TmdbError::Unreachable`]: a key may well be stored.
 pub(crate) async fn api_key(state: &AppState) -> Result<String, TmdbError> {
-    let central =
+    let (central, unreadable) =
         match crate::integrations::store::tmdb_key(&state.db, &state.config.secret_key).await {
-            Ok(key) => key,
+            Ok(key) => (key, false),
             Err(_) => {
                 tracing::warn!(error = "database", "TMDB-Standardschlüssel nicht lesbar");
-                None
+                (None, true)
             }
         };
-    [central.as_deref(), state.tmdb.fallback_key()]
+    let key = [central.as_deref(), state.tmdb.fallback_key()]
         .into_iter()
         .flatten()
         .map(str::trim)
         .find(|k| !k.is_empty())
-        .map(str::to_owned)
-        .ok_or(TmdbError::NoKey)
+        .map(str::to_owned);
+    match key {
+        Some(key) => Ok(key),
+        None if unreadable => Err(TmdbError::Unreachable),
+        None => Err(TmdbError::NoKey),
+    }
 }
 
 // --- Lists --------------------------------------------------------------------
@@ -761,24 +767,25 @@ async fn store(state: &AppState, kind: Kind, tmdb: i64, ids: &Ids) {
     }
 }
 
-/// Asks TMDB for the external ids and stores the answer. A 404 is stored as
-/// "no IMDb id" too, but keeps what `old` (the stored row) already knew: a
-/// title TMDB no longer finds does not lose its known IMDb or TVDB id. A
-/// rejected key or an unreachable TMDB is not stored.
+/// Asks TMDB for the external ids and stores the answer, with whether TMDB
+/// answered 404 (does not know the title). A 404 is stored as "no IMDb id"
+/// too, but keeps what `old` (the stored row) already knew: a title TMDB no
+/// longer finds does not lose its known IMDb or TVDB id. No key, a rejected
+/// key or an unreachable TMDB is not stored (`Err`).
 async fn fetch_ids(
     state: &AppState,
     lane: Lane,
     kind: Kind,
     tmdb: i64,
     old: Option<&Ids>,
-) -> Option<Ids> {
+) -> Result<(Ids, bool), TmdbError> {
     #[derive(Deserialize, Default)]
     #[serde(default)]
     struct External {
         imdb_id: Option<String>,
         tvdb_id: Option<u64>,
     }
-    let key = api_key(state).await.ok()?;
+    let key = api_key(state).await?;
     let id = tmdb.to_string();
     let body: Option<External> = state
         .tmdb
@@ -788,8 +795,8 @@ async fn fetch_ids(
             &[],
             &key,
         )
-        .await
-        .ok()?;
+        .await?;
+    let gone = body.is_none();
     let ids = match body {
         Some(body) => Ids {
             imdb: body
@@ -807,16 +814,19 @@ async fn fetch_ids(
         None => old.cloned().unwrap_or_default(),
     };
     store(state, kind, tmdb, &ids).await;
-    Some(ids)
+    Ok((ids, gone))
 }
 
 /// What an id lookup found. `conclusive` is false when TMDB had to be asked
-/// and could not be (no key, a rejected key, a failure): `ids` is then the
-/// stored row that no longer counts, if any, and an answer built on it must
-/// not be kept.
+/// and could not be (no key, a rejected key, a failure, named by
+/// `failure`): `ids` is then the stored row that no longer counts, if any,
+/// and an answer built on it must not be kept. `gone`: TMDB was asked just
+/// now and does not know the title (404).
 struct Lookup {
     ids: Option<Ids>,
     conclusive: bool,
+    failure: Option<TmdbError>,
+    gone: bool,
 }
 
 async fn ids_of(state: &AppState, lane: Lane, kind: Kind, tmdb: u64) -> Lookup {
@@ -825,6 +835,8 @@ async fn ids_of(state: &AppState, lane: Lane, kind: Kind, tmdb: u64) -> Lookup {
         return Lookup {
             ids: None,
             conclusive: true,
+            failure: None,
+            gone: false,
         };
     };
     let old = stored(state, kind, id).await;
@@ -832,17 +844,23 @@ async fn ids_of(state: &AppState, lane: Lane, kind: Kind, tmdb: u64) -> Lookup {
         return Lookup {
             ids: Some(ids),
             conclusive: true,
+            failure: None,
+            gone: false,
         };
     }
     let old = old.map(|(ids, _)| ids);
     match fetch_ids(state, lane, kind, id, old.as_ref()).await {
-        Some(ids) => Lookup {
+        Ok((ids, gone)) => Lookup {
             ids: Some(ids),
             conclusive: true,
+            failure: None,
+            gone,
         },
-        None => Lookup {
+        Err(e) => Lookup {
             ids: old,
             conclusive: false,
+            failure: Some(e),
+            gone: false,
         },
     }
 }
@@ -913,18 +931,23 @@ pub async fn tvdb_for_tmdb_series(state: &AppState, tmdb: u64) -> Option<u64> {
 }
 
 /// [`tvdb_for_tmdb_series`] that tells "TMDB names no TVDB id" (`Ok(None)`)
-/// from "nothing stored and TMDB could not be asked" (`Err`: no key, a
-/// rejected key, a failure).
+/// from "TMDB does not know the series" ([`TmdbError::NotFound`]: a 404 and
+/// no TVDB id stored) and from "nothing stored and TMDB could not be asked"
+/// (`Err`: [`TmdbError::NoKey`], a rejected key, a failure).
 pub async fn tvdb_for_tmdb_series_checked(
     state: &AppState,
     tmdb: u64,
 ) -> Result<Option<u64>, TmdbError> {
     db_id(tmdb).ok_or(TmdbError::NotFound)?;
-    ids_of(state, Lane::Interactive, Kind::Series, tmdb)
-        .await
-        .ids
-        .map(|ids| ids.tvdb)
-        .ok_or(TmdbError::Unreachable)
+    let lookup = ids_of(state, Lane::Interactive, Kind::Series, tmdb).await;
+    match lookup.ids {
+        Some(Ids {
+            tvdb: Some(tvdb), ..
+        }) => Ok(Some(tvdb)),
+        Some(_) if lookup.gone => Err(TmdbError::NotFound),
+        Some(_) => Ok(None),
+        None => Err(lookup.failure.unwrap_or(TmdbError::Unreachable)),
+    }
 }
 
 /// A title a stored mapping (`tivio.tmdb_ids`, written from TMDB's own
@@ -967,7 +990,8 @@ pub(crate) async fn stored_for_imdb(
 }
 
 /// The TVDB id TMDB names for the series with IMDb id `imdb`: a stored
-/// mapping first, else TMDB's IMDb lookup (`/3/find`) and
+/// mapping first, else (also when TMDB no longer knows the series the
+/// mapping names) TMDB's IMDb lookup (`/3/find`) and
 /// [`tvdb_for_tmdb_series_checked`]. `Ok(None)`: TMDB does not know the
 /// series or names no TVDB id; `Err`: it could not be told (no key, a
 /// rejected key, a failure, the database).
@@ -979,26 +1003,34 @@ pub async fn tvdb_for_imdb_series_checked(
     let row = stored_for_imdb(state, Kind::Series, imdb)
         .await
         .map_err(|()| TmdbError::Unreachable)?;
-    let tmdb = match row {
+    let stored = match row {
         Some(StoredImdb {
             tvdb: Some(tvdb), ..
         }) => return Ok(Some(tvdb)),
-        Some(StoredImdb { tmdb, tvdb: None }) => tmdb,
-        None => {
-            let key = api_key(state).await?;
-            match state
-                .tmdb
-                .scoped(Some(key))
-                .imdb_to_tmdb_checked(imdb, crate::tmdb::MediaKind::Series)
-                .await
-            {
-                Ok(Some(tmdb)) => tmdb,
-                Ok(None) => return Ok(None),
-                Err(_) => return Err(TmdbError::Unreachable),
+        Some(StoredImdb { tmdb, tvdb: None }) => {
+            match tvdb_for_tmdb_series_checked(state, tmdb).await {
+                // A dead end: TMDB's own lookup may know better.
+                Err(TmdbError::NotFound) => Some(tmdb),
+                found => return found,
             }
         }
+        None => None,
     };
-    tvdb_for_tmdb_series_checked(state, tmdb).await
+    let key = api_key(state).await?;
+    let tmdb = match state
+        .tmdb
+        .scoped(Some(key))
+        .imdb_to_tmdb_checked(imdb, crate::tmdb::MediaKind::Series)
+        .await
+    {
+        Ok(Some(tmdb)) if Some(tmdb) != stored => tmdb,
+        Ok(_) => return Ok(None),
+        Err(_) => return Err(TmdbError::Unreachable),
+    };
+    match tvdb_for_tmdb_series_checked(state, tmdb).await {
+        Err(TmdbError::NotFound) => Ok(None),
+        found => found,
+    }
 }
 
 // --- Streaming providers ---------------------------------------------------------

@@ -37,7 +37,8 @@
 //! TVDB's list like any other series (ids `tmdb:<id>:tvdb:<episode>`). A
 //! `tt…` series is looked up first by TVDB's remote-id search, then by the
 //! mapping a Tivio catalog stored when it gave out the id (TMDB's
-//! `external_ids`), then by TMDB's IMDb lookup
+//! `external_ids`; tried first when the search is slower than
+//! [`SEARCH_HEAD_START`]), then by TMDB's IMDb lookup
 //! ([`crate::tmdb_discover::tvdb_for_imdb_series_checked`]); see
 //! `fresh_imdb`. A series TVDB's search finds keeps its episode ids; one it
 //! does not find (or a failing search) still resolves when a catalog or the
@@ -86,6 +87,9 @@ const MAX_CACHED: usize = 2_000;
 const MAX_CONTINUATIONS: usize = 4;
 /// A lookup going on in the background ends after this long at most.
 const CONTINUATION_LIMIT: Duration = Duration::from_secs(60);
+/// TVDB's remote-id search gets this long before a TVDB id the stored
+/// mapping names is tried instead (`fresh_imdb`).
+const SEARCH_HEAD_START: Duration = Duration::from_secs(1);
 /// TVDB's attribution, shown by the app on the series page (licence).
 pub const ATTRIBUTION: &str = "Daten von TheTVDB.com";
 pub const ATTRIBUTION_URL: &str = "https://thetvdb.com";
@@ -562,8 +566,8 @@ async fn shared(
     let lang = central_language(state).await;
     let cache_key: MetaKey = (series_key.as_id(), lang.tvdb);
     // No access: the last good list, else TMDB's list. A database failure
-    // is no answer (Teil B's 404) unless there is a last good list, never
-    // TMDB's list: its ids would flip back later.
+    // is no answer (503) unless there is a last good list, never TMDB's
+    // list: its ids would flip back later.
     let creds = match crate::addon::tvdb_access(state).await {
         Ok(Some(creds)) => creds,
         Ok(None) => return last_good_or(&cache_key, MetaError::NoAccess),
@@ -773,12 +777,18 @@ async fn fresh(
     let tvdb_series = match series_key {
         SeriesKey::Tvdb(id) => *id,
         // TMDB's `external_ids` (stored for good once known). Only a
-        // confirmed "no TVDB id" is "not found" (TMDB's list then); a
-        // failure is no answer (the ids must not flip between the lists).
+        // confirmed "no TVDB id" (or TMDB not knowing the series) is "not
+        // found" (TMDB's list then); a failure is no answer (the ids must
+        // not flip between the lists). Without a TMDB key there is no way
+        // to a TVDB id: no failure either (else 503 for good; TMDB's list
+        // has no key then and gives 404).
         SeriesKey::Tmdb(id) => {
+            use crate::tmdb_discover::TmdbError;
             match crate::tmdb_discover::tvdb_for_tmdb_series_checked(state, *id).await {
                 Ok(Some(tvdb)) => tvdb,
-                Ok(None) => return (None, Err(MetaError::NotFound)),
+                Ok(None) | Err(TmdbError::NotFound | TmdbError::NoKey) => {
+                    return (None, Err(MetaError::NotFound));
+                }
                 Err(_) => return (None, Err(MetaError::Unavailable)),
             }
         }
@@ -799,7 +809,18 @@ async fn fresh(
 ///    (TMDB's `external_ids` of the title, database only), so every `tt…`
 ///    id of a catalog or the search resolves;
 /// 3. the TVDB id TMDB names after its IMDb lookup
-///    ([`crate::tmdb_discover::tvdb_for_imdb_series_checked`]).
+///    ([`crate::tmdb_discover::tvdb_for_imdb_series_checked`]; also when
+///    TMDB no longer knows the series a stored mapping names).
+///
+/// The search and the reading of the stored mapping start together. When
+/// the search has not answered within [`SEARCH_HEAD_START`] and the mapping
+/// names a TVDB id, that id is tried first (the search goes on and is
+/// waited for only when that id leads nowhere). Both name the same series
+/// in the normal case, so the episode ids are the same either way. When
+/// they differ, the search's id wins whenever it answered in time; a list
+/// built from the mapping's id instead stays cached as any other (for
+/// [`META_TTL`]), and the next lookup after that finds the search's answer
+/// cached by TVDB and builds the search's list.
 ///
 /// A series TVDB does not know (404 for its details) lets the next way
 /// try; a failure of TVDB's remote-id search does too, but then only a
@@ -829,16 +850,36 @@ async fn fresh_imdb(
             result => Some((Some(id), result)),
         }
     };
-    let remote = state.tvdb.series_for_remote_id(creds, imdb, deadline).await;
+    let search = state.tvdb.series_for_remote_id(creds, imdb, deadline);
+    tokio::pin!(search);
+    let soon = (Instant::now() + SEARCH_HEAD_START).min(deadline);
+    let (early, stored) = tokio::join!(
+        async {
+            tokio::time::timeout_at(soon.into(), search.as_mut())
+                .await
+                .ok()
+        },
+        // A database failure is no answer here: TMDB's lookup follows.
+        crate::tmdb_discover::stored_for_imdb(state, crate::tmdb_discover::Kind::Series, imdb),
+    );
+    let stored_tvdb = stored.ok().flatten().and_then(|s| s.tvdb);
+    let remote = match early {
+        Some(remote) => remote,
+        None => {
+            if let Some(tvdb) = stored_tvdb
+                && let Some(outcome) = attempt(tvdb).await
+            {
+                return outcome;
+            }
+            search.await
+        }
+    };
     if let Ok(Some(id)) = remote
         && let Some(outcome) = attempt(id).await
     {
         return outcome;
     }
-    // A database failure is no answer here: TMDB's lookup follows.
-    if let Ok(Some(stored)) =
-        crate::tmdb_discover::stored_for_imdb(state, crate::tmdb_discover::Kind::Series, imdb).await
-        && let Some(tvdb) = stored.tvdb
+    if let Some(tvdb) = stored_tvdb
         && let Some(outcome) = attempt(tvdb).await
     {
         return outcome;

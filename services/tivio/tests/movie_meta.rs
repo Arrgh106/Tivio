@@ -152,6 +152,13 @@ async fn setup(test: &str, tmdb: &MockServer, jelly: Option<&MockServer>) -> Opt
         .execute(&pool)
         .await
         .unwrap();
+    // A mapping another test binary stored for the Matrix (another TMDB id
+    // than this mock knows) must not lead the tests elsewhere.
+    sqlx::query("DELETE FROM tivio.tmdb_ids WHERE kind = 'movie' AND imdb = $1")
+        .bind(MATRIX_IMDB)
+        .execute(&pool)
+        .await
+        .unwrap();
     set_central_language(&pool, None).await;
     set_serve_meta(&pool, true).await;
     let (owner, _) = common::create_user(&url).await;
@@ -460,4 +467,41 @@ async fn movie_meta_search_imdb_id_resolves_without_find() {
     assert_eq!(body["meta"]["id"], imdb);
     assert_eq!(body["meta"]["name"], "Nicht auffindbar");
     assert_eq!(body["meta"]["imdb_id"], imdb);
+}
+
+/// The stored mapping names a movie TMDB does not know (404 for its
+/// details): TMDB's IMDb lookup (`/3/find`) is the next way, not 404.
+#[tokio::test]
+async fn movie_meta_stored_tmdb_unknown_asks_find() {
+    let _lock = LOCK.lock().await;
+    let tmdb = tmdb_matrix().await;
+    let Some(s) = setup("movie_meta_stored_tmdb_unknown_asks_find", &tmdb, None).await else {
+        return;
+    };
+    tivio::movie_meta::forget_all();
+    // 880399 is unknown to the mock (404).
+    sqlx::query(
+        "INSERT INTO tivio.tmdb_ids (kind, tmdb, imdb, checked_at)
+         VALUES ('movie', 880399, $1, now())
+         ON CONFLICT (kind, tmdb) DO UPDATE SET imdb = EXCLUDED.imdb, checked_at = now()",
+    )
+    .bind(MATRIX_IMDB)
+    .execute(&s.pool)
+    .await
+    .unwrap();
+    let (status, body) = meta(&s.app, &s.key, MATRIX_IMDB).await;
+    sqlx::query("DELETE FROM tivio.tmdb_ids WHERE tmdb = 880399")
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["meta"]["id"], MATRIX_IMDB);
+    let found = tmdb
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == format!("/3/find/{MATRIX_IMDB}"))
+        .count();
+    assert_eq!(found, 1);
 }

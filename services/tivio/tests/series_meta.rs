@@ -738,6 +738,29 @@ async fn meta_without_tvdb_access_is_404() {
     assert!(tvdb.received_requests().await.unwrap().is_empty());
 }
 
+/// A `tmdb:` series without any TMDB key and without a stored mapping:
+/// its TVDB id cannot be asked for, which is no failure (it would be 503
+/// for good) but no way to TVDB; no TMDB list either, so 404.
+#[tokio::test]
+async fn meta_tmdb_series_without_tmdb_key_is_404() {
+    let _lock = LOCK.lock().await;
+    let tvdb = tvdb_server(Duration::ZERO).await;
+    let jelly = jellyfin(&dvd_library()).await;
+    let Some(s) = setup("meta_tmdb_series_without_tmdb_key_is_404", &tvdb, &jelly).await else {
+        return;
+    };
+    sqlx::query("DELETE FROM tivio.tmdb_ids WHERE tmdb = 999003")
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    set_central_tmdb_key(&s.pool, None).await;
+    set_tvdb_key(&s.pool, Some("tvdb-key")).await;
+    forget_key(&SeriesKey::Tmdb(999_003));
+    let (status, body) = meta(&s.app, &s.key, "tmdb:999003").await;
+    set_tvdb_key(&s.pool, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
 /// A series TVDB does not know (and no TMDB key for TMDB's list): 404 at
 /// once, and the next request within two minutes asks TVDB nothing.
 #[tokio::test]
