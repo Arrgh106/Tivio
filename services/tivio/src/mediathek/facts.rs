@@ -47,7 +47,7 @@ pub struct EpisodeRequest {
 }
 
 /// A series and one of its episodes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EpisodeFacts {
     pub series_titles: Vec<String>,
     pub episode_titles: Vec<String>,
@@ -58,6 +58,15 @@ pub struct EpisodeFacts {
     /// disagree are both kept, and an entry's year must fit one of them
     /// (a check that stays, rather than none).
     pub years: Vec<u16>,
+    /// What confirms a match the names alone do not make sure of (see
+    /// [`super::matcher::match_episode`]), each from the service that found
+    /// the episode by its own ids or numbers, without duplicates: the
+    /// episode's runtimes in minutes,
+    pub runtime_min: Vec<u32>,
+    /// its first air dates,
+    pub first_aired: Vec<jiff::civil::Date>,
+    /// and its `(season, episode)` numbers (TMDB's, TVDB's aired order).
+    pub numbers: Vec<(u32, u32)>,
 }
 
 type Cached<K, V> = Mutex<Option<TtlCache<K, Option<V>>>>;
@@ -172,11 +181,7 @@ pub async fn episode_facts(
     tvdb: Option<(&Tvdb, &Credentials)>,
     req: &EpisodeRequest,
 ) -> Option<EpisodeFacts> {
-    let mut facts = EpisodeFacts {
-        series_titles: Vec::new(),
-        episode_titles: Vec::new(),
-        years: Vec::new(),
-    };
+    let mut facts = EpisodeFacts::default();
     if let Some(series) = req.tmdb_series {
         tmdb_part(tmdb, series, req, &mut facts).await;
     }
@@ -200,6 +205,7 @@ async fn tmdb_part(tmdb: &ScopedTmdb, series: u64, req: &EpisodeRequest, out: &m
             .and_then(|list| list.into_iter().find(|e| e.number == number));
         if let Some(e) = found {
             push_year(&mut out.years, e.air_date.as_deref());
+            push_confirmations(out, e.runtime, e.air_date.as_deref(), (season_no, number));
             push_title(&mut out.episode_titles, e.name);
         }
     }
@@ -215,6 +221,27 @@ fn push_year(years: &mut Vec<u16>, date: Option<&str>) {
     {
         years.push(y);
     }
+}
+
+/// Adds the runtime (minutes), the first air date (`2024-03-10`) and the
+/// numbers of an episode one service found, each unless it is there.
+fn push_confirmations(
+    out: &mut EpisodeFacts,
+    runtime: Option<u32>,
+    date: Option<&str>,
+    numbers: (u32, u32),
+) {
+    fn push<T: PartialEq>(list: &mut Vec<T>, item: Option<T>) {
+        if let Some(item) = item
+            && !list.contains(&item)
+        {
+            list.push(item);
+        }
+    }
+    push(&mut out.runtime_min, runtime.filter(|m| *m > 0));
+    let date = date.and_then(|d| d.trim().parse::<jiff::civil::Date>().ok());
+    push(&mut out.first_aired, date);
+    push(&mut out.numbers, Some(numbers));
 }
 
 async fn tvdb_part(
@@ -247,6 +274,7 @@ async fn tvdb_part(
         };
         if let Some(e) = found {
             push_year(&mut out.years, e.aired.as_deref());
+            push_confirmations(out, e.runtime, e.aired.as_deref(), (e.season, e.number));
             push_title(&mut out.episode_titles, e.name);
         }
     }

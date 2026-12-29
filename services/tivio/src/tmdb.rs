@@ -378,6 +378,8 @@ pub struct SeasonEpisode {
     /// The episode's name in the language asked for (TMDB's default, English,
     /// without one).
     pub name: Option<String>,
+    /// Minutes, when TMDB knows them.
+    pub runtime: Option<u32>,
 }
 
 impl Tmdb {
@@ -818,6 +820,7 @@ impl Tmdb {
             episode_number: Option<u32>,
             air_date: Option<String>,
             name: Option<String>,
+            runtime: Option<u32>,
         }
         let (id, season) = (tmdb.to_string(), season.to_string());
         let query: Vec<(&str, &str)> = language.map(|l| ("language", l)).into_iter().collect();
@@ -837,6 +840,7 @@ impl Tmdb {
                             .name
                             .map(|n| clean(n, MAX_TITLE_CHARS))
                             .filter(|n| !n.is_empty()),
+                        runtime: e.runtime.filter(|m| *m > 0),
                     })
                 })
                 .collect(),

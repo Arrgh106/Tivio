@@ -32,7 +32,12 @@ fn episode(series: &[&str], eps: &[&str], year: Option<u16>) -> EpisodeFacts {
         series_titles: series.iter().map(|t| t.to_string()).collect(),
         episode_titles: eps.iter().map(|t| t.to_string()).collect(),
         years: year.into_iter().collect(),
+        ..Default::default()
     }
+}
+
+fn date(y: i16, m: i8, d: i8) -> jiff::civil::Date {
+    jiff::civil::date(y, m, d)
 }
 
 fn made(
@@ -540,4 +545,184 @@ fn series_episode_without_year_is_no_movie() {
         )),
         ["a"]
     );
+}
+
+// Relaxed matches: names and topics written differently, each needing a
+// confirmation by runtime, numbers or broadcast date.
+
+#[test]
+fn tvdb_name_with_team_and_number_matches_by_runtime() {
+    let mut f = episode(
+        &["Tatort"],
+        &["Eisner & Fellner - 63 - Dann sind wir Helden"],
+        None,
+    );
+    f.runtime_min = vec![88];
+    let got = match_episode(&sample_index(), &f);
+    let mut seen = urls(&got);
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            "https://apasfiis.sf.apa.at/ipad/cms-austria/2026/12/27/tatort-dann-sind-wir-helden.mp4",
+            "https://ard.example.akamaihd.net/tatort/dann-sind-wir-helden-ad.mp4",
+            "https://ard.example.akamaihd.net/tatort/dann-sind-wir-helden.mp4",
+        ]
+    );
+    assert_eq!(got[0].variant, Variant::Normal);
+    assert_eq!(got[1].variant, Variant::Normal);
+    assert_eq!(got[2].variant, Variant::AudioDescription);
+}
+
+#[test]
+fn relaxed_match_without_confirmation_yields_nothing() {
+    let f = episode(
+        &["Tatort"],
+        &["Eisner & Fellner - 63 - Dann sind wir Helden"],
+        None,
+    );
+    assert!(match_episode(&sample_index(), &f).is_empty());
+    // A runtime that does not fit confirms nothing either (88 vs 60 min).
+    let mut f = f;
+    f.runtime_min = vec![60];
+    assert!(match_episode(&sample_index(), &f).is_empty());
+}
+
+#[test]
+fn tvdb_name_matches_by_first_air_date() {
+    let mut f = episode(
+        &["Tatort"],
+        &["Winkler & Schnabel - 19 - Siebenschläfer"],
+        None,
+    );
+    f.first_aired = vec![date(2026, 12, 28)];
+    let got = match_episode(&sample_index(), &f);
+    assert_eq!(
+        urls(&got),
+        ["https://mdr.example.akamaihd.net/tatort/siebenschlaefer.mp4"]
+    );
+    // Within 14 days after the first airing, never before it.
+    f.first_aired = vec![date(2026, 12, 14)];
+    assert_eq!(match_episode(&sample_index(), &f).len(), 1);
+    f.first_aired = vec![date(2026, 12, 13)];
+    assert!(match_episode(&sample_index(), &f).is_empty());
+    f.first_aired = vec![date(2026, 12, 29)];
+    assert!(match_episode(&sample_index(), &f).is_empty());
+}
+
+#[test]
+fn rosenheim_cops_match_by_season_and_counter() {
+    let mut f = episode(&["Die Rosenheim-Cops"], &["Abwärts in den Tod"], None);
+    f.numbers = vec![(4, 24)];
+    let got = match_episode(&sample_index(), &f);
+    assert_eq!(
+        urls(&got),
+        ["https://apasfiis.sf.apa.at/cms-austria/2026/12/29/rosenheim-cops-24.mp4/playlist.m3u8"]
+    );
+    // Other numbers confirm nothing.
+    f.numbers = vec![(4, 23)];
+    assert!(match_episode(&sample_index(), &f).is_empty());
+}
+
+#[test]
+fn topic_with_suffix_of_another_programme_never_matches() {
+    // "Tatort Syrien" is a 44-minute documentary series.
+    let mut f = episode(&["Tatort"], &["Team - 1 - Die Spur der Folter"], None);
+    f.runtime_min = vec![88];
+    assert!(match_episode(&sample_index(), &f).is_empty());
+    let mut f = episode(&["Tatort"], &["Die Spur der Folter"], None);
+    f.runtime_min = vec![88];
+    assert!(match_episode(&sample_index(), &f).is_empty());
+}
+
+#[test]
+fn two_episodes_with_the_same_core_name_yield_nothing() {
+    let idx = MediathekIndex::new([
+        made(
+            "ZDF",
+            "Serie",
+            "Der Fall (3/8)",
+            None,
+            2700,
+            Variant::Normal,
+            "a",
+        ),
+        made(
+            "ZDF",
+            "Serie",
+            "Der Fall (5/8)",
+            None,
+            2700,
+            Variant::Normal,
+            "b",
+        ),
+    ]);
+    let mut f = episode(&["Serie"], &["Team - 1 - Der Fall"], None);
+    f.runtime_min = vec![45];
+    assert!(match_episode(&idx, &f).is_empty());
+    // Names in two languages that lead to different entries: ambiguous too.
+    let idx = MediathekIndex::new([
+        made("ZDF", "Serie", "Helden", None, 2700, Variant::Normal, "de"),
+        made("ZDF", "Serie", "Heroes", None, 2700, Variant::Normal, "en"),
+    ]);
+    let mut f = episode(&["Serie"], &["A - 1 - Helden", "A - 1 - Heroes"], None);
+    f.runtime_min = vec![45];
+    assert!(match_episode(&idx, &f).is_empty());
+}
+
+#[test]
+fn two_parters_never_mix_up_their_parts() {
+    let idx = MediathekIndex::new([made(
+        "ZDF",
+        "Serie",
+        "Der Fall (2/2)",
+        None,
+        5400,
+        Variant::Normal,
+        "teil2",
+    )]);
+    // Both sides count, and the parts differ.
+    let mut f = episode(&["Serie"], &["Der Fall (1/2)"], None);
+    f.runtime_min = vec![90];
+    assert!(match_episode(&idx, &f).is_empty());
+    // The entry is a part, the name is none: only numbers may confirm.
+    let mut f = episode(&["Serie"], &["Der Fall"], None);
+    f.runtime_min = vec![90];
+    f.first_aired = vec![date(2026, 1, 1)];
+    assert!(match_episode(&idx, &f).is_empty());
+    // The same part on both sides still matches.
+    let mut f = episode(&["Serie"], &["Team - 2 - Der Fall (2/2)"], None);
+    f.runtime_min = vec![90];
+    assert_eq!(urls(&match_episode(&idx, &f)), ["teil2"]);
+    // With matching numbers a part matches a name without counter.
+    let idx = MediathekIndex::new([made(
+        "ZDF",
+        "Serie Staffel 3",
+        "Der Fall (2/2)",
+        None,
+        5400,
+        Variant::Normal,
+        "teil2",
+    )]);
+    let mut f = episode(&["Serie"], &["Der Fall"], None);
+    f.numbers = vec![(3, 2)];
+    assert_eq!(urls(&match_episode(&idx, &f)), ["teil2"]);
+}
+
+#[test]
+fn relaxed_match_keeps_the_year_check() {
+    let idx = MediathekIndex::new([made(
+        "ZDF",
+        "Serie",
+        "Der Fall",
+        Some(2010),
+        2700,
+        Variant::Normal,
+        "a",
+    )]);
+    let mut f = episode(&["Serie"], &["Team - 1 - Der Fall"], Some(2020));
+    f.runtime_min = vec![45];
+    assert!(match_episode(&idx, &f).is_empty());
+    f.years = vec![2010];
+    assert_eq!(urls(&match_episode(&idx, &f)), ["a"]);
 }

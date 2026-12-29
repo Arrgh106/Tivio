@@ -104,12 +104,18 @@ pub fn counter_numbers(title: &str, topic: &str) -> Option<(u32, u32)> {
     let mut words = topic.split(' ');
     words.find(|w| *w == "staffel")?;
     let season = number(words.next()?)?;
-    let episode = title.split('(').skip(1).find_map(|part| {
-        let (episode, count) = part.split_once(')')?.0.split_once('/')?;
-        number(count.trim())?;
-        number(episode.trim())
-    })?;
+    let (episode, _) = part_counter(title)?;
     Some((season, episode))
+}
+
+/// The first `(<n>/<m>)` counter of `text` as `(n, m)`: the part of a
+/// two-parter (`Der Fall (2/2)`) or the place in a season
+/// (`Die Rosenheim-Cops (24/30): ...`).
+pub fn part_counter(text: &str) -> Option<(u32, u32)> {
+    text.split('(').skip(1).find_map(|part| {
+        let (n, m) = part.split_once(')')?.0.split_once('/')?;
+        Some((number(n.trim())?, number(m.trim())?))
+    })
 }
 
 /// Appends the key of `text` and the key of `text` without counters, unless

@@ -7,7 +7,10 @@ use std::collections::HashSet;
 use super::facts::{EpisodeFacts, MovieFacts};
 use super::filmliste::{Entry, Variant};
 use super::index::MediathekIndex;
-use super::normalize::{is_generic_episode, key};
+use super::normalize::{
+    counter_numbers, entry_episode_candidates, episode_name_candidates, is_generic_episode, key,
+    part_counter, strip_suffixes,
+};
 
 /// Largest relative deviation of an entry's duration from TMDB's runtime.
 const RUNTIME_TOLERANCE: f64 = 0.12;
@@ -112,30 +115,165 @@ pub fn match_movie(idx: &MediathekIndex, f: &MovieFacts, title_unique: bool) -> 
 /// The entries that are this episode, or none if unsure. Never matches on the
 /// broadcast date alone, nor on a name that only counts (`Folge 1`, see
 /// [`is_generic_episode`]): neither as the episode's name nor as an entry's.
+///
+/// A match is *strict* when the entry's topic is a series title and its
+/// episode key one of the episode's names, as written; it needs nothing
+/// more. Any other match (a topic with a suffix, `Tatort aus Österreich`, or
+/// only a core name in common, `Eisner & Fellner - 63 - Dann sind wir Helden`
+/// against `Dann sind wir Helden`) needs one confirmation (see [`relaxed`]).
+/// The year is checked for both. Entries left that share no core name, or
+/// that are different parts (`(1/2)`, `(2/2)`), make the match ambiguous:
+/// nothing.
 pub fn match_episode(idx: &MediathekIndex, f: &EpisodeFacts) -> Vec<Entry> {
     let mut episodes = keys(&f.episode_titles);
     episodes.retain(|k| !is_generic_episode(k));
-    if episodes.is_empty() {
+    let names: Vec<Name> = f
+        .episode_titles
+        .iter()
+        .map(|n| Name {
+            candidates: episode_name_candidates(n),
+            part: part_counter(n),
+        })
+        .filter(|n| !n.candidates.is_empty())
+        .collect();
+    if episodes.is_empty() && names.is_empty() {
         return Vec::new();
     }
-    let mut found = Vec::new();
-    for series in keys(&f.series_titles) {
-        for e in idx.by_topic(&series) {
-            if is_generic_episode(&e.key_episode) {
-                continue;
-            }
+    let series = keys(&f.series_titles);
+    let mut hits: Vec<Hit> = Vec::new();
+    for s in &series {
+        for (e, _) in idx.by_series(s) {
             let year_ok = match e.year {
                 Some(ey) if !f.years.is_empty() => f.years.iter().any(|&fy| years_close(ey, fy)),
                 _ => true,
             };
-            if year_ok && episodes.contains(&e.key_episode) {
-                found.push(e);
+            if !year_ok {
+                continue;
+            }
+            let title = strip_suffixes(&e.title);
+            let candidates = entry_episode_candidates(&title, &e.topic, &series);
+            let strict = series.contains(&e.key_topic)
+                && !is_generic_episode(&e.key_episode)
+                && episodes.contains(&e.key_episode);
+            let shared = if strict {
+                let mut shared = shared_names(&candidates, names.iter());
+                if !shared.contains(&e.key_episode) {
+                    shared.push(e.key_episode.clone());
+                }
+                shared
+            } else {
+                match relaxed(&e, &title, &candidates, &names, f) {
+                    Some(shared) => shared,
+                    None => continue,
+                }
+            };
+            let part = part_counter(&title).map(|(n, _)| n);
+            hits.push(Hit {
+                entry: e,
+                shared,
+                strict,
+                part,
+            });
+        }
+    }
+    if hits.iter().all(|h| h.strict) {
+        // Only strict matches: as ever, one episode key.
+        let distinct: HashSet<&str> = hits.iter().map(|h| h.entry.key_episode.as_str()).collect();
+        if distinct.len() > 1 {
+            return Vec::new();
+        }
+    } else if !hits[0]
+        .shared
+        .iter()
+        .any(|c| hits.iter().all(|h| h.shared.contains(c)))
+    {
+        // No name that every entry left has in common.
+        return Vec::new();
+    }
+    let parts: HashSet<u32> = hits.iter().filter_map(|h| h.part).collect();
+    if parts.len() > 1 {
+        return Vec::new();
+    }
+    finish(hits.into_iter().map(|h| h.entry).collect())
+}
+
+/// Largest relative deviation of an entry's duration from an episode's
+/// runtime (schedules and credits vary more than with movies).
+const EPISODE_RUNTIME_TOLERANCE: f64 = 0.15;
+/// How many days after the episode's first airing a broadcast still confirms
+/// it (the film list keeps recent broadcasts).
+const AIRED_WINDOW_DAYS: i64 = 14;
+/// Up to this many parts (`(2/2)`, `(3/3)`) an entry is a part of a
+/// multi-part episode rather than a place in its season.
+const MAX_PARTS: u32 = 3;
+
+/// One of the episode's names as the matcher compares it.
+struct Name {
+    /// [`episode_name_candidates`] of the name.
+    candidates: Vec<String>,
+    /// Its `(<n>/<m>)` counter, see [`part_counter`].
+    part: Option<(u32, u32)>,
+}
+
+/// An entry that passed, with the names it shares with the episode.
+struct Hit {
+    entry: Entry,
+    shared: Vec<String>,
+    strict: bool,
+    /// `n` of the entry's `(<n>/<m>)` counter.
+    part: Option<u32>,
+}
+
+/// The entry `candidates` that one of `names` has too, without duplicates.
+fn shared_names<'a>(candidates: &[String], names: impl Iterator<Item = &'a Name>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        for c in candidates.iter().filter(|c| name.candidates.contains(c)) {
+            if !out.contains(c) {
+                out.push(c.clone());
             }
         }
     }
-    let distinct: HashSet<&str> = found.iter().map(|e| e.key_episode.as_str()).collect();
-    if distinct.len() > 1 {
-        return Vec::new();
+    out
+}
+
+/// The core names `e` (its `title` without suffixes, `candidates` from
+/// [`entry_episode_candidates`]) shares with the episode, when that is
+/// confirmed: by the entry's duration (within [`EPISODE_RUNTIME_TOLERANCE`]
+/// of a known runtime), by its `Staffel S` and `(E/N)` (see
+/// [`counter_numbers`]) being the episode's numbers, or by a broadcast up to
+/// [`AIRED_WINDOW_DAYS`] after a first airing. `None` without confirmation.
+///
+/// Two-parters: a name and an entry counting different parts never match,
+/// and a part (`(2/2)`) only matches a name without counter by its numbers.
+fn relaxed(
+    e: &Entry,
+    title: &str,
+    candidates: &[String],
+    names: &[Name],
+    f: &EpisodeFacts,
+) -> Option<Vec<String>> {
+    let by_numbers = counter_numbers(title, &e.topic).is_some_and(|n| f.numbers.contains(&n));
+    let entry_part = part_counter(title);
+    let fitting = names.iter().filter(|name| match (name.part, entry_part) {
+        (Some((a, _)), Some((b, _))) => a == b,
+        (None, Some((_, parts))) => parts > MAX_PARTS || by_numbers,
+        _ => true,
+    });
+    let shared = shared_names(candidates, fitting);
+    if shared.is_empty() {
+        return None;
     }
-    finish(found)
+    let duration = f64::from(e.duration_secs);
+    let by_runtime = f.runtime_min.iter().any(|&m| {
+        let runtime = f64::from(m) * 60.0;
+        (duration - runtime).abs() <= runtime * EPISODE_RUNTIME_TOLERANCE
+    });
+    let by_date = e.aired.is_some_and(|day| {
+        f.first_aired.iter().any(|&first| {
+            let last = first.saturating_add(jiff::Span::new().days(AIRED_WINDOW_DAYS));
+            first <= day && day <= last
+        })
+    });
+    (by_runtime || by_numbers || by_date).then_some(shared)
 }
