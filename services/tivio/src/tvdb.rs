@@ -172,6 +172,8 @@ pub struct SeriesInfo {
     pub imdb: Option<String>,
     /// The episode orders TVDB offers (`default`, `dvd`, `absolute`, …).
     pub orders: Vec<String>,
+    /// TVDB's status of the series is `Ended`.
+    pub ended: bool,
 }
 
 struct Token {
@@ -1095,6 +1097,13 @@ struct RawSeries {
     remote_ids: Option<Vec<RawRemoteId>>,
     season_types: Option<Vec<RawSeasonType>>,
     translations: Option<RawTranslations>,
+    status: Option<RawStatus>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawStatus {
+    name: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1232,6 +1241,10 @@ impl RawSeries {
                 .collect(),
             imdb,
             orders,
+            ended: self
+                .status
+                .and_then(|s| s.name)
+                .is_some_and(|n| n.trim().eq_ignore_ascii_case("ended")),
         })
     }
 }

@@ -343,7 +343,8 @@ fn shared_names<'a>(candidates: &[String], names: impl Iterator<Item = &'a Name>
 /// without a year (`Siebenschläfer` under `Tatort`) is confirmed by its
 /// duration too when its topic is exactly the series', every shared name is
 /// one of [`EpisodeFacts::unique_names`] and TVDB's list reaches the
-/// broadcast ([`EpisodeFacts::list_aired_until`]); then the second value is
+/// broadcast ([`EpisodeFacts::list_aired_until`]) or the series has ended
+/// ([`EpisodeFacts::series_ended`]); then the second value is
 /// `true`, and no other entry may carry the name (see [`alone_with_name`]). `None` without confirmation, and whatever else
 /// confirms when the duration is outside [`EPISODE_RUNTIME_VETO`] of every
 /// known runtime.
@@ -423,6 +424,7 @@ fn relaxed(
     let list_reaches = e
         .aired
         .zip(f.list_aired_until)
-        .is_some_and(|(day, until)| until >= day);
+        .is_some_and(|(day, until)| until >= day)
+        || f.series_ended;
     (exact_topic && name_unique && list_reaches && runtime_fits).then_some((shared, true))
 }

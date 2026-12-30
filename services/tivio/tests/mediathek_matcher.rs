@@ -655,6 +655,12 @@ fn a_rerun_matches_by_runtime_when_its_name_is_unique_in_the_series() {
     assert!(match_episode(&sample_index(), &f).is_empty());
     f.list_aired_until = None;
     assert!(match_episode(&sample_index(), &f).is_empty());
+    // An ended series gets no new episode of that name.
+    f.series_ended = true;
+    assert_eq!(match_episode(&sample_index(), &f).len(), 1);
+    f.list_aired_until = Some(date(2026, 12, 1));
+    assert_eq!(match_episode(&sample_index(), &f).len(), 1);
+    f.series_ended = false;
     f.list_aired_until = Some(date(2026, 12, 28));
     assert_eq!(
         urls(&match_episode(&sample_index(), &f)),

@@ -556,3 +556,192 @@ async fn names_are_not_unique_without_tvdb() {
         .unwrap();
     assert!(facts.unique_names.is_empty());
 }
+
+/// A TVDB server for Tatort-like series `series`: seasons by year, the wanted
+/// episode 901 (S2025E24, `aired`) and a neighbour a week before it.
+async fn tvdb_server_by_year(series: u64, aired: &str, status: Option<&str>) -> MockServer {
+    let episodes = json!([
+        {"id": 900, "seasonNumber": 2025, "number": 23, "name": "Vorher", "aired": "2025-10-05", "overview": "o"},
+        {"id": 901, "seasonNumber": 2025, "number": 24, "name": "Winkler & Schnabel - 19 - Siebenschläfer",
+         "aired": aired, "runtime": 90, "overview": "o"}
+    ]);
+    let server = tvdb_server_lists(series, episodes.clone(), episodes, false).await;
+    if let Some(status) = status {
+        get_json(
+            &server,
+            &format!("/series/{series}/extended"),
+            None,
+            json!({"data": {"id": series, "name": "Tatort", "status": {"id": 2, "name": status}}}),
+        )
+        .await;
+    }
+    server
+}
+
+/// A TMDB series `id` whose seasons 55 and 56 started in 2024 and 2025, with
+/// season 56 holding `episodes` (number, air date, name).
+async fn tmdb_by_year_server(id: u64, episodes: &[(u32, &str, &str)]) -> MockServer {
+    let server = MockServer::start().await;
+    get_json(
+        &server,
+        &format!("/3/tv/{id}"),
+        Some("de-DE"),
+        json!({"name": "Tatort", "first_air_date": "1970-11-29", "seasons": [
+            {"season_number": 0, "air_date": "2025-03-01"},
+            {"season_number": 55, "air_date": "2024-01-01"},
+            {"season_number": 56, "air_date": "2025-01-01"}
+        ]}),
+    )
+    .await;
+    let list: Vec<Value> = episodes
+        .iter()
+        .map(
+            |(n, d, name)| json!({"episode_number": n, "air_date": d, "name": name, "runtime": 89}),
+        )
+        .collect();
+    for lang in ["de-DE", "en-US"] {
+        get_json(
+            &server,
+            &format!("/3/tv/{id}/season/56"),
+            Some(lang),
+            json!({"episodes": list}),
+        )
+        .await;
+    }
+    Mock::given(method("GET"))
+        .and(path(format!("/3/tv/{id}/season/55")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"episodes": []})))
+        .expect(0)
+        .mount(&server)
+        .await;
+    server
+}
+
+/// A Mediathek request whose numbers are not TMDB's: TVDB's aired ones only.
+fn by_tvdb(tmdb_series: u64, tvdb_series: u64) -> EpisodeRequest {
+    EpisodeRequest {
+        tmdb_series: Some(tmdb_series),
+        tmdb_numbers: None,
+        tvdb_series: Some(tvdb_series),
+        tvdb_episode: None,
+        tvdb_aired_numbers: Some((2025, 24)),
+        lang: "de-DE".into(),
+    }
+}
+
+async fn facts_by_date(
+    tmdb_srv: &MockServer,
+    tvdb_srv: &MockServer,
+    req: &EpisodeRequest,
+) -> tivio::mediathek::facts::EpisodeFacts {
+    let client = tvdb(tvdb_srv);
+    let c = creds();
+    episode_facts(&tmdb(tmdb_srv, Some("k")), Some((&client, &c)), req)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn tmdb_numbers_by_the_tvdb_air_date_when_tvdb_counts_seasons_by_year() {
+    let tmdb_srv = tmdb_by_year_server(
+        9001,
+        &[
+            (23, "2025-10-05", "Vorher"),
+            (24, "2025-10-12", "Siebenschläfer"),
+        ],
+    )
+    .await;
+    let tvdb_srv = tvdb_server_by_year(9002, "2025-10-12", None).await;
+    let facts = facts_by_date(&tmdb_srv, &tvdb_srv, &by_tvdb(9001, 9002)).await;
+    assert_eq!(facts.numbers, vec![(56, 24), (2025, 24)]);
+    assert_eq!(
+        facts.episode_titles,
+        vec!["Siebenschläfer", "Winkler & Schnabel - 19 - Siebenschläfer"]
+    );
+    assert_eq!(facts.runtime_min, vec![89, 90]);
+    // Only the season of that year was read.
+    tmdb_srv.verify().await;
+}
+
+#[tokio::test]
+async fn tmdb_numbers_by_date_need_one_episode_that_day() {
+    let tmdb_srv = tmdb_by_year_server(
+        9003,
+        &[(24, "2025-10-12", "Eins"), (25, "2025-10-12", "Zwei")],
+    )
+    .await;
+    let tvdb_srv = tvdb_server_by_year(9004, "2025-10-12", None).await;
+    let facts = facts_by_date(&tmdb_srv, &tvdb_srv, &by_tvdb(9003, 9004)).await;
+    assert_eq!(facts.numbers, vec![(2025, 24)]);
+    assert_eq!(
+        facts.episode_titles,
+        vec!["Winkler & Schnabel - 19 - Siebenschläfer"]
+    );
+    // Nothing that day: nothing either.
+    let tmdb_srv = tmdb_by_year_server(9005, &[(24, "2025-10-20", "Später")]).await;
+    let tvdb_srv = tvdb_server_by_year(9006, "2025-10-12", None).await;
+    let facts = facts_by_date(&tmdb_srv, &tvdb_srv, &by_tvdb(9005, 9006)).await;
+    assert_eq!(facts.numbers, vec![(2025, 24)]);
+}
+
+#[tokio::test]
+async fn tmdb_numbers_by_date_try_the_previous_year_in_early_january() {
+    // Aired on New Year's Day 2026, TMDB keeps it in its 2025 season.
+    let tmdb_srv = tmdb_by_year_server(9007, &[(30, "2026-01-01", "Neujahr")]).await;
+    let tvdb_srv = tvdb_server_by_year(9008, "2026-01-01", None).await;
+    let facts = facts_by_date(&tmdb_srv, &tvdb_srv, &by_tvdb(9007, 9008)).await;
+    assert_eq!(facts.numbers, vec![(56, 30), (2025, 24)]);
+}
+
+#[tokio::test]
+async fn tmdb_numbers_by_date_only_without_tmdb_numbers() {
+    // Genuine TMDB numbers are used as they are, the date is not asked.
+    let tmdb_srv = tmdb_by_year_server(9009, &[(24, "2025-10-12", "Siebenschläfer")]).await;
+    let tvdb_srv = tvdb_server_by_year(9010, "2025-10-12", None).await;
+    let mut req = by_tvdb(9009, 9010);
+    req.tmdb_numbers = Some((56, 24));
+    let facts = facts_by_date(&tmdb_srv, &tvdb_srv, &req).await;
+    assert_eq!(facts.numbers, vec![(56, 24), (2025, 24)]);
+}
+
+#[tokio::test]
+async fn an_ended_series_is_marked() {
+    let tmdb_srv = MockServer::start().await;
+    let tvdb_srv = tvdb_server_by_year(9011, "2025-10-12", Some("Ended")).await;
+    let facts = facts_of(&tvdb_srv, 9011).await;
+    assert!(facts.series_ended);
+    let tvdb_srv = tvdb_server_by_year(9012, "2025-10-12", Some("Continuing")).await;
+    let facts = facts_of(&tvdb_srv, 9012).await;
+    assert!(!facts.series_ended);
+    drop(tmdb_srv);
+}
+
+#[tokio::test]
+async fn tmdb_numbers_by_date_need_one_season_with_the_episode() {
+    // Two TMDB seasons of 2025 each hold an episode of that day.
+    let server = MockServer::start().await;
+    get_json(
+        &server,
+        "/3/tv/9013",
+        Some("de-DE"),
+        json!({"name": "Tatort", "seasons": [
+            {"season_number": 56, "air_date": "2025-01-01"},
+            {"season_number": 57, "air_date": "2025-09-01"}
+        ]}),
+    )
+    .await;
+    for (s, n) in [(56, 24), (57, 3)] {
+        for lang in ["de-DE", "en-US"] {
+            get_json(
+                &server,
+                &format!("/3/tv/9013/season/{s}"),
+                Some(lang),
+                json!({"episodes": [{"episode_number": n, "air_date": "2025-10-12", "name": "X"}]}),
+            )
+            .await;
+        }
+    }
+    let tvdb_srv = tvdb_server_by_year(9014, "2025-10-12", None).await;
+    let facts = facts_by_date(&server, &tvdb_srv, &by_tvdb(9013, 9014)).await;
+    assert_eq!(facts.numbers, vec![(2025, 24)]);
+}
