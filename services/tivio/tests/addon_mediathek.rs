@@ -1102,6 +1102,13 @@ async fn episode_setup(
     ));
     state.mediathek_index.set_for_test(sample_index());
     let app = tivio::app(state, Router::new());
+    // Shared test database: no request service another binary or run left
+    // (its request entries, and the wait for their status, are no part of
+    // these tests).
+    sqlx::query("DELETE FROM tivio.request_services")
+        .execute(pool)
+        .await
+        .unwrap();
     delete_mediathek(pool).await;
     db::create_mediathek_source(pool, &KEY, &Actor::Root)
         .await
