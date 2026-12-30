@@ -226,9 +226,10 @@ Es gibt zwei Arten von Serienantworten. Die App unterscheidet sie an
   Anfrage-Einträge; auch wenn eine andere Quelle ausgefallen oder zu langsam
   war.
 - **200** `{"streams": []}`: Keine Quelle hat den Titel (und es gibt keine
-  Anfrage-Einträge). Dazu gehört auch eine Quelle, die ausgefallen oder
-  falsch eingerichtet ist: Sie ergibt wie bisher eine leere Liste, denn
-  erneutes Fragen hilft da nicht.
+  Anfrage-Einträge). Eine Quelle, die ausgefallen oder falsch
+  eingerichtet ist (als ausgefallen bekannt), ergibt eine leere Liste, denn
+  erneutes Fragen hilft da nicht; eine Quelle, die nicht mehr rechtzeitig
+  antwortet, ergibt 503 (siehe unten).
 - **503 Service Unavailable** mit `Retry-After: <Sekunden>` (derzeit 5) und
   leerem Inhalt: Die Liste wäre leer **und** eine Abfrage wurde abgebrochen,
   weil sie zu lange dauerte (eine Quelle, TVDB, TMDB oder die Zuordnung der
@@ -552,7 +553,7 @@ leerem Inhalt.
 | alle drei | Eimer leer | 429 + `Retry-After` |
 | `stream` | alle Quellen haben geantwortet, keine hat ihn | 200 `{"streams": []}` |
 | `stream` | Liste leer, eine Abfrage wegen Zeitüberschreitung abgebrochen oder Datenbank kurz nicht erreichbar | 503 + `Retry-After` |
-| `stream` | eine Quelle ausgefallen oder falsch eingerichtet, sonst nichts gefunden | 200 `{"streams": []}` |
+| `stream` | eine Quelle ausgefallen oder falsch eingerichtet (als ausgefallen bekannt), sonst nichts gefunden | 200 `{"streams": []}` |
 | `stream` | unbekannter Schlüssel, ungültige ID | 200 `{"streams": []}` |
 
 Die Zwischenspeicher liegen im Arbeitsspeicher des Servers: Nach einem

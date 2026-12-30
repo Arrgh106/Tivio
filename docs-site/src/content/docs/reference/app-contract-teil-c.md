@@ -216,8 +216,9 @@ There are two kinds of series answers. The app tells them apart by
 - **200** with the list: some source has the title, or there are request
   entries; also when another source failed or was too slow.
 - **200** `{"streams": []}`: no source has the title (and there are no
-  request entries). This includes a source that is down or misconfigured:
-  it gives an empty list as before, since asking again would not help.
+  request entries). A source that is down or misconfigured (known as
+  failing) answers an empty list, since asking again would not help; a
+  source that stops answering in time gives 503 (below).
 - **503 Service Unavailable** with `Retry-After: <seconds>` (currently 5)
   and an empty body: the list would be empty **and** a lookup was cut off
   because it took too long (a source, TVDB, TMDB or the Mediathek
@@ -525,7 +526,7 @@ and an empty body.
 | any of the three | bucket empty | 429 + `Retry-After` |
 | `stream` | every source answered, none has it | 200 `{"streams": []}` |
 | `stream` | list empty, a lookup cut off for taking too long, or database briefly unavailable | 503 + `Retry-After` |
-| `stream` | a source down or misconfigured, nothing else found | 200 `{"streams": []}` |
+| `stream` | a source down or misconfigured (known as failing), nothing else found | 200 `{"streams": []}` |
 | `stream` | unknown key, invalid id | 200 `{"streams": []}` |
 
 Caches live in the server's memory: after a restart the first requests

@@ -200,7 +200,11 @@ async fn shared(state: &AppState, series_key: &SeriesKey, lang: &str) -> Shared 
     }
     let fetched = match tokio::time::timeout(META_BUDGET, fresh(state, series_key, lang)).await {
         Ok(result) => result.map(Arc::new),
-        Err(_) => Err(MetaError::Unavailable),
+        Err(_) => {
+            // A stream request for a `tmdb:` video id: "try again".
+            crate::addon::note_cut_off();
+            Err(MetaError::Unavailable)
+        }
     };
     let now = Instant::now();
     let (result, ttl) = match fetched {

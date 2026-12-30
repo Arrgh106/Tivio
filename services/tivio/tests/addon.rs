@@ -101,6 +101,11 @@ async fn setup(test: &str) -> Option<(String, PgPool, Router)> {
 }
 
 async fn plex_source(pool: &PgPool, owner: UserId, name: &str, server: &MockServer) -> Source {
+    plex_source_at(pool, owner, name, server.uri()).await
+}
+
+/// [`plex_source`] at `url`.
+async fn plex_source_at(pool: &PgPool, owner: UserId, name: &str, url: String) -> Source {
     db::create_source(
         pool,
         &KEY,
@@ -109,7 +114,7 @@ async fn plex_source(pool: &PgPool, owner: UserId, name: &str, server: &MockServ
         NewSource {
             kind: SourceType::Plex,
             name: name.to_owned(),
-            internal_url: Some(server.uri()),
+            internal_url: Some(url),
             home_url: None,
             public_url: format!("https://{name}.example"),
             config: json!({}),
@@ -657,18 +662,20 @@ async fn slow_only_source_answers_retry_later() {
     assert_eq!(list.len(), 2, "{list:?}");
 }
 
-/// A source that is offline (nothing listens) answers at once with an
-/// error: an empty list (`200`), quickly, never `503` (a retry would not
-/// help).
+/// A source that is offline (nothing listens on its port) answers with an
+/// error before its time limit: an empty list (`200`), never `503` (a retry
+/// would not help).
 #[tokio::test]
 async fn offline_source_answers_an_empty_list_quickly() {
     let Some((url, pool, app)) = setup("offline_source_answers_an_empty_list_quickly").await else {
         return;
     };
     let (a, _) = common::create_user(&url).await;
-    let gone = MockServer::start().await;
-    let source = plex_source(&pool, a, "offline", &gone).await;
-    drop(gone);
+    // A port nothing listens on any more.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let source = plex_source_at(&pool, a, "offline", format!("http://127.0.0.1:{port}")).await;
     let p = profile(a, 1);
     assign(&pool, &source, p, "TOK-O", 0).await;
     let key = addon_key(&pool, p).await;
@@ -676,8 +683,52 @@ async fn offline_source_answers_an_empty_list_quickly() {
         let started = Instant::now();
         assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
         let elapsed = started.elapsed();
-        assert!(elapsed < Duration::from_millis(1500), "{elapsed:?}");
+        // Before the 3 s time limit (a refused connection takes about 2 s
+        // on Windows, none on Linux): an answer, not a cut-off.
+        assert!(elapsed < Duration::from_millis(2800), "{elapsed:?}");
     }
+}
+
+/// An access sealed under another server secret cannot be opened: that
+/// stays so, so the empty list (`200`), no `503`.
+#[tokio::test]
+async fn unreadable_access_answers_an_empty_list() {
+    let Some((url, pool, app)) = setup("unreadable_access_answers_an_empty_list").await else {
+        return;
+    };
+    let (a, _) = common::create_user(&url).await;
+    let server = MockServer::start().await;
+    mount_plex(
+        &server,
+        "TOK-X",
+        fixture("movie_detail.json"),
+        Duration::ZERO,
+    )
+    .await;
+    let source = plex_source(&pool, a, "fremdschluessel", &server).await;
+    let p = profile(a, 1);
+    let owner = owner_of(&source);
+    let access = db::create_access(
+        &pool,
+        &[9u8; 32],
+        &owner,
+        source.id,
+        "Profil 1",
+        &AccessCredential::Plex {
+            token: "TOK-X".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    db::grant_access(&pool, &owner, access, p.user_id)
+        .await
+        .unwrap();
+    db::assign_profile(&pool, PUBLIC_URL, &owner, p, access)
+        .await
+        .unwrap();
+    let key = addon_key(&pool, p).await;
+    assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 /// The database cannot be read (for a moment): `503` with `Retry-After`,

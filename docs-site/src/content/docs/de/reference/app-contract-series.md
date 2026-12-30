@@ -173,7 +173,8 @@ Bedeutung nie, weder mit der Reihenfolge noch mit dem Absender.
   leerem Inhalt, nicht `{"streams": []}`: Ladezustand zeigen, `Retry-After`
   Sekunden warten und einmal erneut fragen; erst wenn auch das scheitert,
   „keine Streams“ zeigen. Eine ausgefallene oder falsch eingerichtete Quelle
-  ergibt wie bisher eine leere Liste. Andere Stremio-Clients zeigen bei 503
+  (als ausgefallen bekannt) ergibt eine leere Liste; eine Quelle, die nicht
+  mehr rechtzeitig antwortet, ergibt 503. Andere Stremio-Clients zeigen bei 503
   einen Add-on-Fehler (wie bei `meta`). Siehe
   [Stream-Fehler](/Tivio/de/reference/app-contract-teil-c/#stream-fehler).
 - **Alt:** `tt…:S:E` bleibt wie bisher und bedeutet immer Ausstrahlung. Es wird

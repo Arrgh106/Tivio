@@ -168,7 +168,8 @@ the order or the sender.
   `Retry-After: <seconds>` (currently 5) and an empty body, not
   `{"streams": []}`: show a loading state, wait `Retry-After` seconds and ask
   once more; only if that fails again show “no streams”. A source that is
-  down or misconfigured gives an empty list as before. Other Stremio
+  down or misconfigured (known as failing) answers an empty list; a source
+  that stops answering in time gives 503. Other Stremio
   clients show an add-on error on 503 (as for `meta`). See
   [Stream failures](/Tivio/reference/app-contract-teil-c/#stream-failures).
 - **Old:** `tt…:S:E` stays as before and always means the aired order. It is

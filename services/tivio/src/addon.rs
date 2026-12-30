@@ -672,9 +672,20 @@ async fn streams_for_key(
     let keep = |a: &Assignment| libraries || counts_by_tmdb(a);
     let mut search = match search_sources_in(state, profile, media, episodes, keep).await {
         Ok(search) => search,
-        Err(_) => {
+        // The database may be back by the next request.
+        Err(crate::db::Error::Db(_)) => {
             note_cut_off();
             tracing::warn!(error = "database", "Add-on: Quellen nicht ladbar");
+            return Vec::new();
+        }
+        // An access that cannot be opened (another server secret) stays so:
+        // the empty list, no `503`.
+        Err(crate::db::Error::Crypto(_)) => {
+            tracing::warn!(error = "credential", "Add-on: Quellen nicht ladbar");
+            return Vec::new();
+        }
+        Err(_) => {
+            tracing::warn!(error = "other", "Add-on: Quellen nicht ladbar");
             return Vec::new();
         }
     };
