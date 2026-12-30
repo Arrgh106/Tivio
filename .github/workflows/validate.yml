@@ -2,48 +2,66 @@ name: Validate
 
 on:
   push:
+  # A pull request from a branch of this repository is already checked by
+  # the push run of that branch; its pull_request run skips every job (see
+  # the job conditions). Pull requests from forks are checked here.
   pull_request:
 
 permissions:
   contents: read
 
 jobs:
-  # A push to main of a commit that already passed Validate on another branch
-  # (the usual way: push to ci/<name>, wait for green, fast-forward main)
-  # is not checked a second time: the same commit is the same code, workflow
-  # included. Every other job is skipped, Validate still ends green and
-  # "Publish All-in-One image" starts right away. Only successful push runs
-  # of this workflow for exactly this commit count; when the lookup fails,
-  # everything runs as usual.
+  # A push to main whose code already passed Validate on another branch is
+  # not checked a second time. "The same code" is the same Git tree (every
+  # file, the workflows included), not only the same commit: a pull request
+  # merged by squash or rebase gets a new commit with the tree of its branch
+  # head when the branch was up to date with main. The usual ways:
+  # - push to ci/<name>, wait for green, fast-forward main (same commit);
+  # - open a pull request from a branch of this repository, wait for green,
+  #   merge it (same tree when the branch was up to date).
+  # Every other job is then skipped, Validate still ends green and "Publish
+  # All-in-One image" starts right away. Only successful push runs of this
+  # workflow on other branches count (they test exactly their head commit);
+  # when a lookup fails, everything runs as usual.
   reuse:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: read
+      contents: read
     outputs:
       validated: ${{ steps.lookup.outputs.validated }}
     steps:
-      - name: Look for a green Validate run of this commit on another branch
+      - name: Look for a green Validate run of the same code on another branch
         id: lookup
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow Validate \
-            --commit "$GITHUB_SHA" --event push --status success \
+          # A failed lookup must not turn Validate red: it only means "run".
+          validated=false
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha) || tree=
+          shas=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow Validate \
+            --event push --status success --limit 50 \
             --json headBranch,headSha \
-            --jq "[.[] | select(.headSha == \"$GITHUB_SHA\" and .headBranch != \"main\")] | length") \
-            || runs=0  # a failed lookup must not turn Validate red
-          if [ "${runs:-0}" -gt 0 ]; then
-            echo "Validate already succeeded for $GITHUB_SHA on another branch; skipping the checks."
-            echo "validated=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "validated=false" >> "$GITHUB_OUTPUT"
-          fi
+            --jq '.[] | select(.headBranch != "main") | .headSha' | sort -u) || shas=
+          for sha in $shas; do
+            if [ "$sha" = "$GITHUB_SHA" ]; then
+              validated=true
+            elif [ -n "$tree" ]; then
+              other=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$sha" --jq .tree.sha) || other=
+              [ "$other" = "$tree" ] && validated=true
+            fi
+            if [ "$validated" = true ]; then
+              echo "Validate already succeeded for the same code ($sha) on another branch; skipping the checks."
+              break
+            fi
+          done
+          echo "validated=$validated" >> "$GITHUB_OUTPUT"
 
   static:
     needs: reuse
-    if: ${{ !cancelled() && needs.reuse.outputs.validated != 'true' }}
+    if: ${{ !cancelled() && needs.reuse.outputs.validated != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -141,7 +159,7 @@ jobs:
   # every migration (DB_IMAGE of versions.env, scripts/test-db.sh).
   tivio:
     needs: reuse
-    if: ${{ !cancelled() && needs.reuse.outputs.validated != 'true' }}
+    if: ${{ !cancelled() && needs.reuse.outputs.validated != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -196,7 +214,7 @@ jobs:
   # configuration hardening and the review focus cases.
   aio:
     needs: reuse
-    if: ${{ !cancelled() && needs.reuse.outputs.validated != 'true' }}
+    if: ${{ !cancelled() && needs.reuse.outputs.validated != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
