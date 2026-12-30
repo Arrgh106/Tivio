@@ -849,6 +849,7 @@ async fn series_info_reads_season_types_and_imdb() {
             genres: vec!["Drama".into(), "Crime".into()],
             imdb: Some("tt0903747".into()),
             orders: vec!["default".into(), "dvd".into(), "absolute".into()],
+            ended: false,
         }
     );
     // Year from the first air date, no artworks, no IMDb id.

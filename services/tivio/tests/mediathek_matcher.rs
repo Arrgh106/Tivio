@@ -601,13 +601,224 @@ fn tvdb_name_matches_by_first_air_date() {
         urls(&got),
         ["https://mdr.example.akamaihd.net/tatort/siebenschlaefer.mp4"]
     );
-    // Within 14 days after the first airing, never before it.
+    // From 30 days before the first airing (pre-releases) to 14 days after.
     f.first_aired = vec![date(2026, 12, 14)];
     assert_eq!(match_episode(&sample_index(), &f).len(), 1);
     f.first_aired = vec![date(2026, 12, 13)];
     assert!(match_episode(&sample_index(), &f).is_empty());
-    f.first_aired = vec![date(2026, 12, 29)];
+    f.first_aired = vec![date(2027, 1, 27)];
+    assert_eq!(match_episode(&sample_index(), &f).len(), 1);
+    f.first_aired = vec![date(2027, 1, 28)];
     assert!(match_episode(&sample_index(), &f).is_empty());
+}
+
+/// The TVDB name of a Tatort as [`EpisodeFacts::unique_names`] has it when
+/// no other episode of the series carries it.
+fn unique(names: &[&str]) -> Vec<String> {
+    names
+        .iter()
+        .flat_map(|n| tivio::mediathek::normalize::episode_name_candidates(n))
+        .collect()
+}
+
+/// [`made`], broadcast on 20.12.2026.
+fn rerun(
+    channel: &str,
+    topic: &str,
+    title: &str,
+    year: Option<u16>,
+    secs: u32,
+    variant: Variant,
+    url: &str,
+) -> Entry {
+    let mut e = made(channel, topic, title, year, secs, variant, url);
+    e.aired = Some(date(2026, 12, 20));
+    e
+}
+
+#[test]
+fn a_rerun_matches_by_runtime_when_its_name_is_unique_in_the_series() {
+    // MDR repeats "Siebenschläfer" (first aired 12.10.2025) on 28.12.2026:
+    // the title is the bare name, no year, no counter.
+    let name = "Winkler & Schnabel - 19 - Siebenschläfer";
+    let mut f = episode(&["Tatort"], &[name], Some(2025));
+    f.first_aired = vec![date(2025, 10, 12)];
+    f.numbers = vec![(2025, 24)];
+    f.runtime_min = vec![90];
+    // Without knowing the name is unique the runtime confirms nothing.
+    f.list_aired_until = Some(date(2027, 1, 4));
+    assert!(match_episode(&sample_index(), &f).is_empty());
+    f.unique_names = unique(&[name]);
+    // TVDB's list must reach the broadcast (28.12.2026), or it may not know a
+    // new episode of that name yet.
+    f.list_aired_until = Some(date(2026, 12, 1));
+    assert!(match_episode(&sample_index(), &f).is_empty());
+    f.list_aired_until = None;
+    assert!(match_episode(&sample_index(), &f).is_empty());
+    // An ended series gets no new episode of that name.
+    f.series_ended = true;
+    assert_eq!(match_episode(&sample_index(), &f).len(), 1);
+    f.list_aired_until = Some(date(2026, 12, 1));
+    assert_eq!(match_episode(&sample_index(), &f).len(), 1);
+    f.series_ended = false;
+    f.list_aired_until = Some(date(2026, 12, 28));
+    assert_eq!(
+        urls(&match_episode(&sample_index(), &f)),
+        ["https://mdr.example.akamaihd.net/tatort/siebenschlaefer.mp4"]
+    );
+    // The runtime must still fit (15 %).
+    f.runtime_min = vec![60];
+    assert!(match_episode(&sample_index(), &f).is_empty());
+}
+
+#[test]
+fn a_unique_name_needs_the_series_own_topic() {
+    let name = "Team - 210 - X";
+    let mut f = episode(&["Tatort"], &[name], Some(1990));
+    f.runtime_min = vec![88];
+    f.unique_names = unique(&[name]);
+    f.list_aired_until = Some(date(2027, 1, 4));
+    // A topic with a suffix, even with the series as the title's head.
+    for (topic, title) in [
+        ("Tatort aus Österreich", "Tatort: X"),
+        ("Tatort Syrien", "X"),
+    ] {
+        let idx =
+            MediathekIndex::new([rerun("ORF", topic, title, None, 5300, Variant::Normal, "u")]);
+        assert!(match_episode(&idx, &f).is_empty(), "{topic}");
+    }
+    // The own topic, head or not.
+    for title in ["X", "Tatort: X"] {
+        let idx = MediathekIndex::new([rerun(
+            "ARD",
+            "Tatort",
+            title,
+            None,
+            5300,
+            Variant::Normal,
+            "u",
+        )]);
+        assert_eq!(urls(&match_episode(&idx, &f)), ["u"], "{title}");
+    }
+}
+
+#[test]
+fn a_unique_name_needs_no_other_entry_of_that_name() {
+    let name = "Team - 210 - X";
+    let mut f = episode(&["Tatort"], &[name], Some(1990));
+    f.runtime_min = vec![88];
+    f.unique_names = unique(&[name]);
+    f.list_aired_until = Some(date(2027, 1, 4));
+    // Another entry under the series' topics shares the name but is not
+    // confirmed: another programme, or the other part of a two-parter.
+    for other in [
+        rerun("ARD", "Tatort", "X", None, 1500, Variant::Normal, "other"),
+        rerun(
+            "ARD",
+            "Tatort",
+            "X",
+            Some(2026),
+            5300,
+            Variant::Normal,
+            "other",
+        ),
+        rerun(
+            "ARD",
+            "Tatort",
+            "Tatort: X (2/2)",
+            None,
+            5300,
+            Variant::Normal,
+            "other",
+        ),
+        rerun(
+            "ORF",
+            "Tatort aus Österreich",
+            "Tatort: X",
+            None,
+            5300,
+            Variant::Normal,
+            "other",
+        ),
+    ] {
+        let idx = MediathekIndex::new([
+            rerun("ARD", "Tatort", "X", None, 5300, Variant::Normal, "u"),
+            other.clone(),
+        ]);
+        assert!(match_episode(&idx, &f).is_empty(), "{}", other.title);
+    }
+    // The same broadcast twice (another cut, another channel) is fine.
+    let idx = MediathekIndex::new([
+        rerun("ARD", "Tatort", "X", None, 5300, Variant::Normal, "u"),
+        rerun(
+            "MDR",
+            "Tatort",
+            "X (Audiodeskription)",
+            None,
+            5320,
+            Variant::AudioDescription,
+            "ad",
+        ),
+    ]);
+    assert_eq!(urls(&match_episode(&idx, &f)), ["u", "ad"]);
+}
+
+#[test]
+fn zdf_season_and_episode_in_the_title_confirm() {
+    // Rosenheim-Cops S26E13, released before its TV airing.
+    let mut e = made(
+        "ZDF",
+        "Die Rosenheim-Cops",
+        "Das Rätsel um Frau Well (S26/E13)",
+        None,
+        2586,
+        Variant::Normal,
+        "zdf",
+    );
+    e.aired = Some(date(2026, 12, 22));
+    let idx = MediathekIndex::new([e]);
+    let mut f = episode(
+        &["Die Rosenheim-Cops"],
+        &["Das Rätsel um Frau Well"],
+        Some(2027),
+    );
+    f.runtime_min = vec![45];
+    f.numbers = vec![(26, 13)];
+    assert_eq!(urls(&match_episode(&idx, &f)), ["zdf"]);
+    // Other numbers confirm nothing.
+    f.numbers = vec![(26, 14)];
+    assert!(match_episode(&idx, &f).is_empty());
+    // The runtime veto still applies (2586 s is far from 90 minutes).
+    f.numbers = vec![(26, 13)];
+    f.runtime_min = vec![90];
+    assert!(match_episode(&idx, &f).is_empty());
+}
+
+#[test]
+fn a_pre_release_confirms_by_date_up_to_30_days_before_the_first_airing() {
+    let mut e = made(
+        "ZDF",
+        "Die Rosenheim-Cops",
+        "Das Rätsel um Frau Well (S26/E13)",
+        None,
+        2586,
+        Variant::Normal,
+        "zdf",
+    );
+    e.aired = Some(date(2026, 12, 22));
+    let idx = MediathekIndex::new([e]);
+    let mut f = episode(
+        &["Die Rosenheim-Cops"],
+        &["Das Rätsel um Frau Well"],
+        Some(2027),
+    );
+    f.runtime_min = vec![45];
+    f.first_aired = vec![date(2027, 1, 5)];
+    assert_eq!(urls(&match_episode(&idx, &f)), ["zdf"]);
+    f.first_aired = vec![date(2027, 1, 21)];
+    assert_eq!(urls(&match_episode(&idx, &f)), ["zdf"]);
+    f.first_aired = vec![date(2027, 1, 22)];
+    assert!(match_episode(&idx, &f).is_empty());
 }
 
 #[test]
@@ -738,6 +949,19 @@ fn runtime_alone_does_not_confirm_when_only_the_episode_has_a_year() {
     f.runtime_min = vec![88];
     f.first_aired = vec![date(1990, 3, 4)];
     assert!(match_episode(&idx, &f).is_empty());
+    // A name TVDB's list does not show as unique confirms nothing either
+    // (two episodes named "X": `unique_names` lacks it).
+    f.unique_names = vec!["team 210 x".into()];
+    assert!(match_episode(&idx, &f).is_empty());
+    // A name no other episode of the series carries: the entry is a rerun,
+    // once TVDB's list reaches its broadcast.
+    f.unique_names = vec!["team 210 x".into(), "x".into()];
+    assert!(match_episode(&idx, &f).is_empty());
+    f.list_aired_until = Some(date(2026, 12, 19));
+    assert!(match_episode(&idx, &f).is_empty());
+    f.list_aired_until = Some(date(2026, 12, 20));
+    assert_eq!(urls(&match_episode(&idx, &f)), ["new"]);
+    f.unique_names.clear();
     // Without a year on either side the runtime confirms.
     f.years.clear();
     f.first_aired.clear();
@@ -920,4 +1144,146 @@ fn a_rejected_year_counts_as_unconfirmed() {
         match_episode_explained(&idx, &episode(&["Tatort"], &["Der Fall"], Some(1990)));
     assert!(found.is_empty());
     assert_eq!(reason, Some("ohne Bestätigung"));
+}
+
+#[test]
+fn title_numbers_need_the_series_own_topic_or_a_season_topic() {
+    // Tatort Syrien counts its documentaries by year (S2025/E02), like TVDB
+    // counts Tatort.
+    let mut f = episode(&["Tatort"], &["Team - 1 - Trauma"], None);
+    f.numbers = vec![(2025, 2)];
+    for (topic, title) in [
+        ("Tatort Syrien", "Trauma (S2025/E02)"),
+        ("Tatort Israel", "Trauma (S2025/E02)"),
+    ] {
+        let idx = MediathekIndex::new([made(
+            "ZDF",
+            topic,
+            title,
+            None,
+            2700,
+            Variant::Normal,
+            "doc",
+        )]);
+        assert!(match_episode(&idx, &f).is_empty(), "{topic}");
+    }
+    // Under the own topic, with the series as head, or under a season topic.
+    for (topic, title) in [
+        ("Tatort", "Trauma (S2025/E02)"),
+        ("Tatort Syrien", "Tatort: Trauma (S2025/E02)"),
+        ("Tatort Staffel 2025", "Trauma (S2025/E02)"),
+    ] {
+        let idx =
+            MediathekIndex::new([made("ARD", topic, title, None, 5300, Variant::Normal, "u")]);
+        assert_eq!(urls(&match_episode(&idx, &f)), ["u"], "{topic}");
+    }
+}
+
+#[test]
+fn a_release_before_the_first_airing_needs_the_series_own_topic() {
+    // No runtime known before the premiere: no veto.
+    let mut f = episode(&["Tatort"], &["Team - 1 - X"], None);
+    f.first_aired = vec![date(2026, 12, 28)];
+    let idx = MediathekIndex::new([rerun(
+        "ZDF",
+        "Tatort Doku",
+        "X",
+        None,
+        1800,
+        Variant::Normal,
+        "doc",
+    )]);
+    assert!(match_episode(&idx, &f).is_empty());
+    // After the first airing the date still confirms under a suffix topic.
+    f.first_aired = vec![date(2026, 12, 15)];
+    assert_eq!(urls(&match_episode(&idx, &f)), ["doc"]);
+    // Before it, under the own topic.
+    f.first_aired = vec![date(2026, 12, 28)];
+    let idx = MediathekIndex::new([rerun(
+        "ARD",
+        "Tatort",
+        "X",
+        None,
+        5300,
+        Variant::Normal,
+        "u",
+    )]);
+    assert_eq!(urls(&match_episode(&idx, &f)), ["u"]);
+}
+
+#[test]
+fn a_name_another_episode_carries_is_confirmed_by_numbers_only() {
+    // An old Tatort "X" repeated on 20.12. and a new one premiering 28.12.
+    let idx = MediathekIndex::new([rerun(
+        "ARD",
+        "Tatort",
+        "X",
+        None,
+        5300,
+        Variant::Normal,
+        "old",
+    )]);
+    let mut f = episode(&["Tatort"], &["Team - 1 - X"], None);
+    f.runtime_min = vec![88];
+    f.ambiguous_names = vec!["x".into()];
+    // Not by runtime (no year on either side),
+    assert!(match_episode(&idx, &f).is_empty());
+    // nor by a date before the premiere,
+    f.first_aired = vec![date(2026, 12, 28)];
+    assert!(match_episode(&idx, &f).is_empty());
+    // nor after it.
+    f.first_aired = vec![date(2026, 12, 15)];
+    assert!(match_episode(&idx, &f).is_empty());
+    // Without TVDB's word the date confirms.
+    f.ambiguous_names.clear();
+    assert_eq!(urls(&match_episode(&idx, &f)), ["old"]);
+    // Numbers do confirm.
+    let idx = MediathekIndex::new([rerun(
+        "ARD",
+        "Tatort",
+        "X (S2026/E40)",
+        None,
+        5300,
+        Variant::Normal,
+        "new",
+    )]);
+    f.ambiguous_names = vec!["x".into()];
+    f.numbers = vec![(2026, 40)];
+    assert_eq!(urls(&match_episode(&idx, &f)), ["new"]);
+}
+
+#[test]
+fn a_strict_match_on_a_name_another_episode_carries_needs_numbers() {
+    // TVDB lists two Tatort "X" (1990 and 2026); the entry is the old one's
+    // rerun, or the new one: its name alone cannot tell.
+    let idx = MediathekIndex::new([rerun(
+        "ARD",
+        "Tatort",
+        "X",
+        None,
+        5300,
+        Variant::Normal,
+        "x",
+    )]);
+    let mut f = episode(&["Tatort"], &["X"], None);
+    // Without TVDB's word: strict as ever.
+    assert_eq!(urls(&match_episode(&idx, &f)), ["x"]);
+    f.ambiguous_names = vec!["x".into()];
+    assert!(match_episode(&idx, &f).is_empty());
+    // Numbers in the title under the own topic confirm it.
+    let mut e = rerun(
+        "ARD",
+        "Tatort",
+        "X (S2026/E05)",
+        None,
+        5300,
+        Variant::Normal,
+        "new",
+    );
+    e.key_episode = key("X");
+    let idx = MediathekIndex::new([e]);
+    f.numbers = vec![(2026, 5)];
+    assert_eq!(urls(&match_episode(&idx, &f)), ["new"]);
+    f.numbers = vec![(1990, 3)];
+    assert!(match_episode(&idx, &f).is_empty());
 }

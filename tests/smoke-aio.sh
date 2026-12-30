@@ -84,6 +84,16 @@ while :; do
 done
 echo "OK  All-in-One container healthy (first start, empty /config)"
 
+# The country database of the geo restriction: root's, and readable by the
+# tivio service user (who has to get through its directory).
+geo_dir=/usr/share/tivio
+geo_db=$geo_dir/dbip-country-lite.mmdb
+geo_modes=$(docker exec "$AIO_NAME" stat -c '%U:%G %a' "$geo_dir" "$geo_db" | paste -sd'|' -)
+[ "$geo_modes" = "root:root 755|root:root 644" ] || fail "owner and mode of $geo_dir and $geo_db: $geo_modes"
+docker exec "$AIO_NAME" s6-setuidgid tivio-tivio head -c 16 "$geo_db" >/dev/null ||
+    fail "tivio-tivio cannot read $geo_db"
+echo "OK  country database readable by tivio-tivio"
+
 "$ROOT/tests/lib/aio-env" "$AIO_NAME" > "$CFG/aio.env"
 TIVIO_ENV_FILE="$CFG/aio.env"
 TIVIO_EXEC="$ROOT/tests/lib/aio-exec"

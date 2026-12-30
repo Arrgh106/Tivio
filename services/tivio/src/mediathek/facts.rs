@@ -7,11 +7,11 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use super::normalize::key;
+use super::normalize::{episode_name_candidates, key};
 use crate::series_meta::tvdb_language;
 use crate::series_order::Order;
 use crate::tmdb::{Details, MediaKind, ScopedTmdb, SeasonEpisode, TtlCache};
-use crate::tvdb::{Credentials, Tvdb};
+use crate::tvdb::{Credentials, Episode, EpisodeList, Tvdb};
 
 /// How long an answer is kept.
 const TTL: Duration = Duration::from_secs(24 * 3600);
@@ -67,6 +67,25 @@ pub struct EpisodeFacts {
     pub first_aired: Vec<jiff::civil::Date>,
     /// and its `(season, episode)` numbers (TMDB's, TVDB's aired order).
     pub numbers: Vec<(u32, u32)>,
+    /// The [`episode_name_candidates`] of the episode's TVDB names that no
+    /// other episode in TVDB's full episode list of the series shares (in
+    /// that language's list): what lets the runtime confirm a rerun that
+    /// carries no year (see [`super::matcher::match_episode`]). A name one of
+    /// whose candidates another episode has is left out whole. Empty when
+    /// TVDB was not asked or did not find the episode. Only claimed from a
+    /// sound list (all pages, the episode's own name in the language, at most
+    /// 5 % of the episodes unnamed), and not at all when the list in the
+    /// server's language is not sound.
+    pub unique_names: Vec<String>,
+    /// The candidates of the episode's TVDB names that another episode of
+    /// the series carries too: a name that alone says nothing (an old and a
+    /// new Tatort `X`), so neither a date nor the runtime confirms it.
+    pub ambiguous_names: Vec<String>,
+    /// The last air date in TVDB's episode list of the series: a name is
+    /// only unique up to then (a new episode of that name may be missing).
+    pub list_aired_until: Option<jiff::civil::Date>,
+    /// TVDB has the series as ended: no new episode of a name can come.
+    pub series_ended: bool,
 }
 
 type Cached<K, V> = Mutex<Option<TtlCache<K, Option<V>>>>;
@@ -184,18 +203,29 @@ pub async fn episode_facts(
     // Both services at once (a cold lookup of either can take long), each
     // into its own facts; merged in a fixed order, TMDB first.
     let (mut facts, mut from_tvdb) = (EpisodeFacts::default(), EpisodeFacts::default());
-    tokio::join!(
+    let ((), tvdb_episode) = tokio::join!(
         async {
             if let Some(series) = req.tmdb_series {
                 tmdb_part(tmdb, series, req, &mut facts).await;
             }
         },
         async {
-            if let (Some((tvdb, creds)), Some(series)) = (tvdb, req.tvdb_series) {
-                tvdb_part(tvdb, creds, series, req, &mut from_tvdb).await;
+            match (tvdb, req.tvdb_series) {
+                (Some((tvdb, creds)), Some(series)) => {
+                    tvdb_part(tvdb, creds, series, req, &mut from_tvdb).await
+                }
+                _ => None,
             }
         },
     );
+    // Without TMDB's own numbers (TVDB counts Tatort's seasons by year, TMDB
+    // otherwise): TMDB's episode of the TVDB episode's day, if one is clear.
+    if let (None, Some(series), Some((episode, list))) =
+        (req.tmdb_numbers, req.tmdb_series, &tvdb_episode)
+        && let Some(numbers) = tmdb_numbers_by_date(tmdb, series, episode, list, &req.lang).await
+    {
+        tmdb_episode_part(tmdb, series, numbers, &req.lang, &mut facts).await;
+    }
     merge(&mut facts, from_tvdb);
     (!facts.series_titles.is_empty() || !facts.episode_titles.is_empty()).then_some(facts)
 }
@@ -212,6 +242,10 @@ fn merge(out: &mut EpisodeFacts, more: EpisodeFacts) {
     push_new(&mut out.runtime_min, more.runtime_min);
     push_new(&mut out.first_aired, more.first_aired);
     push_new(&mut out.numbers, more.numbers);
+    push_new(&mut out.unique_names, more.unique_names);
+    push_new(&mut out.ambiguous_names, more.ambiguous_names);
+    out.list_aired_until = out.list_aired_until.max(more.list_aired_until);
+    out.series_ended |= more.series_ended;
 }
 
 /// Adds each of `items` unless it is there.
@@ -228,10 +262,21 @@ async fn tmdb_part(tmdb: &ScopedTmdb, series: u64, req: &EpisodeRequest, out: &m
         push_title(&mut out.series_titles, d.title);
         push_title(&mut out.series_titles, d.original_title);
     }
-    let Some((season_no, number)) = req.tmdb_numbers else {
-        return;
-    };
-    for lang in [req.lang.as_str(), ENGLISH] {
+    if let Some(numbers) = req.tmdb_numbers {
+        tmdb_episode_part(tmdb, series, numbers, &req.lang, out).await;
+    }
+}
+
+/// Names, year, runtime, date and numbers of TMDB's episode `numbers` of
+/// `series`, in `lang` and English.
+async fn tmdb_episode_part(
+    tmdb: &ScopedTmdb,
+    series: u64,
+    (season_no, number): (u32, u32),
+    lang: &str,
+    out: &mut EpisodeFacts,
+) {
+    for lang in [lang, ENGLISH] {
         let found = season(tmdb, series, season_no, lang)
             .await
             .and_then(|list| list.into_iter().find(|e| e.number == number));
@@ -260,50 +305,187 @@ fn push_confirmations(
     numbers: (u32, u32),
 ) {
     push_new(&mut out.runtime_min, runtime.filter(|m| *m > 0));
-    let date = date.and_then(|d| d.trim().parse::<jiff::civil::Date>().ok());
-    push_new(&mut out.first_aired, date);
+    push_new(&mut out.first_aired, date_of(date));
     push_new(&mut out.numbers, [numbers]);
 }
 
+/// TVDB's part of [`episode_facts`]; returns the episode found and the list
+/// (aired order) it was found in, the first language's where possible.
 async fn tvdb_part(
     tvdb: &Tvdb,
     creds: &Credentials,
     series: u64,
     req: &EpisodeRequest,
     out: &mut EpisodeFacts,
-) {
+) -> Option<(Episode, Vec<Episode>)> {
     if req.tvdb_episode.is_none() && req.tvdb_aired_numbers.is_none() {
-        return;
+        return None;
     }
+    let mut first_found: Option<(Episode, Vec<Episode>)> = None;
     let mut langs = vec!["eng"];
     if let Some(own) = tvdb_language(&req.lang) {
         langs.insert(0, own);
     }
     langs.dedup();
-    for lang in langs {
+    // Uniqueness is only claimed from sound lists (see `sound_list`), and
+    // not at all when the list in the server's language (the first) is not
+    // sound or lacks the episode's name: the name the film list carries.
+    let mut claims = true;
+    let (mut unique, mut taken_names, mut ambiguous) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, lang) in langs.into_iter().enumerate() {
+        let first = i == 0;
         let deadline = Instant::now() + TVDB_WAIT;
         let Ok(list) = tvdb
-            .series_episodes(creds, series, Order::Aired.as_tvdb(), lang, deadline)
+            .series_episode_list(creds, series, Order::Aired.as_tvdb(), lang, deadline)
             .await
         else {
+            claims &= !first;
             continue;
         };
+        let last = list
+            .episodes
+            .iter()
+            .filter_map(|e| date_of(e.aired.as_deref()))
+            .max();
+        out.list_aired_until = out.list_aired_until.max(last);
+        let episodes = &list.episodes;
         let found = match (req.tvdb_episode, req.tvdb_aired_numbers) {
-            (Some(id), _) => list.into_iter().find(|e| e.id == id),
-            (None, Some((s, n))) => list.into_iter().find(|e| e.season == s && e.number == n),
+            (Some(id), _) => episodes.iter().find(|e| e.id == id),
+            (None, Some((s, n))) => episodes.iter().find(|e| e.season == s && e.number == n),
             (None, None) => None,
         };
-        if let Some(e) = found {
-            push_year(&mut out.years, e.aired.as_deref());
-            push_confirmations(out, e.runtime, e.aired.as_deref(), (e.season, e.number));
-            push_title(&mut out.episode_titles, e.name);
+        let Some(e) = found else {
+            claims &= !first;
+            continue;
+        };
+        push_year(&mut out.years, e.aired.as_deref());
+        push_confirmations(out, e.runtime, e.aired.as_deref(), (e.season, e.number));
+        push_title(&mut out.episode_titles, e.name.clone());
+        if first_found.is_none() {
+            first_found = Some((e.clone(), list.episodes.clone()));
+        }
+        let sound = sound_list(&list, e);
+        claims &= !first || sound;
+        let Some(name) = e.name.as_deref() else {
+            continue;
+        };
+        let candidates = episode_name_candidates(name);
+        let taken = taken_candidates(episodes, e, &candidates);
+        if taken.is_empty() {
+            if sound {
+                push_new(&mut unique, candidates);
+            }
+        } else {
+            push_new(&mut ambiguous, taken);
+            push_new(&mut taken_names, candidates);
         }
     }
+    // A name another episode carries in one language's list is not unique,
+    // whatever another list says.
+    unique.retain(|c| claims && !taken_names.contains(c));
+    out.unique_names = unique;
+    out.ambiguous_names = ambiguous;
     let own = tvdb_language(&req.lang).unwrap_or("eng");
     for lang in [own, "eng"] {
         let deadline = Instant::now() + TVDB_WAIT;
         if let Ok(info) = tvdb.series_info(creds, series, lang, deadline).await {
+            out.series_ended |= info.ended;
             push_title(&mut out.series_titles, Some(info.name));
         }
     }
+    first_found
+}
+
+/// Days into a year (or before its end) in which an episode may still
+/// belong to TMDB's season of the year before (or after).
+const YEAR_EDGE_DAYS: i8 = 14;
+
+static BY_DATE: Cached<(u64, u64, String), Option<(u32, u32)>> = Mutex::new(None);
+
+/// TMDB's `(season, episode)` of the TVDB `episode` (of the aired-order
+/// `list`) in `series`, by its air date: among TMDB's seasons that started
+/// in its year (and in the year before or after when it aired within
+/// [`YEAR_EDGE_DAYS`] of the turn of the year), the one episode
+/// [`crate::tmdb_episode_map::pick`] finds; `None` when there is none, or
+/// one in several seasons. Seasons are read in `lang` (cached like
+/// [`season`]); a clear answer, and the answer that there is none, is
+/// cached, a failure not.
+async fn tmdb_numbers_by_date(
+    tmdb: &ScopedTmdb,
+    series: u64,
+    episode: &Episode,
+    list: &[Episode],
+    lang: &str,
+) -> Option<(u32, u32)> {
+    let aired = date_of(episode.aired.as_deref())?;
+    let key = (series, episode.id, format!("{aired}|{lang}"));
+    cached(&BY_DATE, key, async {
+        let d = details(tmdb, MediaKind::Series, series, lang).await?;
+        let mut years = vec![aired.year()];
+        if aired.month() == 1 && aired.day() <= YEAR_EDGE_DAYS {
+            years.push(aired.year() - 1);
+        }
+        if aired.month() == 12 && aired.day() > 31 - YEAR_EDGE_DAYS {
+            years.push(aired.year() + 1);
+        }
+        let mut found = Vec::new();
+        for (number, start) in &d.seasons {
+            let starts_then = date_of(start.as_deref()).is_some_and(|s| years.contains(&s.year()));
+            if *number == 0 || !starts_then {
+                continue;
+            }
+            let episodes = season(tmdb, series, *number, lang).await?;
+            if let Some(n) = crate::tmdb_episode_map::pick(episode, list, &episodes) {
+                found.push((*number, n));
+            }
+        }
+        Some(match found.as_slice() {
+            [one] => Some(*one),
+            _ => None,
+        })
+    })
+    .await
+    .flatten()
+}
+
+/// Of the episodes of a list, this many in a hundred may have no name of
+/// their own (none, or the English one) for the list to show which names
+/// are unique.
+const MAX_UNNAMED_PERCENT: usize = 5;
+
+/// Whether `list` can show that `episode`'s name is unique in the series:
+/// all pages read, the English fallback not failed, the episode's own name
+/// in the list's language, and at most [`MAX_UNNAMED_PERCENT`] of the other
+/// episodes without one.
+fn sound_list(list: &EpisodeList, episode: &Episode) -> bool {
+    let unnamed = |e: &Episode| e.name.is_none() || list.named_from_english.contains(&e.id);
+    let others = list.episodes.iter().filter(|e| e.id != episode.id);
+    let unknown = others.clone().filter(|e| unnamed(e)).count();
+    !list.truncated
+        && !list.degraded
+        && !unnamed(episode)
+        && unknown * 100 <= others.count() * MAX_UNNAMED_PERCENT
+}
+
+/// The `candidates` of `episode`'s name that another episode of `list` has
+/// among its [`episode_name_candidates`].
+fn taken_candidates(list: &[Episode], episode: &Episode, candidates: &[String]) -> Vec<String> {
+    let mut taken = Vec::new();
+    for name in list
+        .iter()
+        .filter(|other| other.id != episode.id)
+        .filter_map(|other| other.name.as_deref())
+    {
+        let theirs = episode_name_candidates(name);
+        push_new(
+            &mut taken,
+            candidates.iter().filter(|c| theirs.contains(c)).cloned(),
+        );
+    }
+    taken
+}
+
+/// The date `2024-03-10`.
+fn date_of(date: Option<&str>) -> Option<jiff::civil::Date> {
+    date.and_then(|d| d.trim().parse().ok())
 }

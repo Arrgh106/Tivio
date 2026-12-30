@@ -106,15 +106,51 @@ pub fn head_names_series(title: &str, series_keys: &[String]) -> bool {
         .is_some_and(|(head, _)| series_keys.contains(&key(&strip_counters(head))))
 }
 
-/// `(season, episode)` as the film list counts them: a topic with `Staffel
-/// <S>` and a title with `(<E>/<N>)`.
+/// `(season, episode)` as the film list counts them: a title counter
+/// `(S<s>/E<e>)` or `S<s>E<e>` (ZDF), else a topic with `Staffel <S>` and a
+/// title with `(<E>/<N>)`. `None` when a title counter names another season
+/// than the topic.
 pub fn counter_numbers(title: &str, topic: &str) -> Option<(u32, u32)> {
+    let topic_season = topic_season(topic);
+    if let Some((season, episode)) = season_counter(title) {
+        return topic_season
+            .is_none_or(|s| s == season)
+            .then_some((season, episode));
+    }
+    let (episode, _) = part_counter(title)?;
+    Some((topic_season?, episode))
+}
+
+/// The `<S>` of a topic with `Staffel <S>` (`Die Rosenheim-Cops Staffel 4`).
+pub fn topic_season(topic: &str) -> Option<u32> {
     let topic = key(topic);
     let mut words = topic.split(' ');
     words.find(|w| *w == "staffel")?;
-    let season = number(words.next()?)?;
-    let (episode, _) = part_counter(title)?;
-    Some((season, episode))
+    number(words.next()?)
+}
+
+/// The first `(S<s>/E<e>)` or `S<s>E<e>` counter of `title` as `(s, e)`.
+fn season_counter(title: &str) -> Option<(u32, u32)> {
+    let in_parens = title.split('(').skip(1).find_map(|part| {
+        let (a, b) = part.split_once(')')?.0.split_once('/')?;
+        Some((season_or_episode(a, 's')?, season_or_episode(b, 'e')?))
+    });
+    in_parens.or_else(|| title.split_whitespace().find_map(counter_word_numbers))
+}
+
+/// `<letter><digits>` (case and spaces around ignored) as the number.
+fn season_or_episode(text: &str, letter: char) -> Option<u32> {
+    let t = text.trim().to_ascii_lowercase();
+    number(t.strip_prefix(letter)?.trim_start())
+}
+
+/// The numbers of a word `S<xx>E<yy>`, punctuation around it allowed.
+fn counter_word_numbers(word: &str) -> Option<(u32, u32)> {
+    let w = word
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_ascii_lowercase();
+    let (s, e) = w.strip_prefix('s')?.split_once('e')?;
+    Some((number(s)?, number(e)?))
 }
 
 /// The first `(<n>/<m>)` counter of `text` as `(n, m)`: the part of a
@@ -187,9 +223,7 @@ fn is_counter_word(word: &str) -> bool {
     if let Some(n) = w.strip_prefix('#') {
         return number(n).is_some();
     }
-    w.strip_prefix('s')
-        .and_then(|r| r.split_once('e'))
-        .is_some_and(|(s, e)| number(s).is_some() && number(e).is_some())
+    counter_word_numbers(&w).is_some()
 }
 
 /// `s` as a number if it is digits only.

@@ -324,6 +324,12 @@ impl ScopedTmdb {
                 .or(body.first_air_date.as_deref())
                 .and_then(year_of),
             runtime_min: body.runtime.filter(|r| *r > 0),
+            seasons: body
+                .seasons
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|s| Some((s.season_number?, s.air_date)))
+                .collect(),
         })
     }
 
@@ -369,6 +375,8 @@ pub(crate) struct Details {
     pub year: Option<u16>,
     /// Minutes; movies only.
     pub runtime_min: Option<u32>,
+    /// A series' seasons: number and first air date (`2025-01-01`).
+    pub seasons: Vec<(u32, Option<String>)>,
 }
 
 #[derive(Deserialize, Default)]
@@ -381,6 +389,14 @@ struct RawDetails {
     release_date: Option<String>,
     first_air_date: Option<String>,
     runtime: Option<u32>,
+    seasons: Option<Vec<RawSeason>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawSeason {
+    season_number: Option<u32>,
+    air_date: Option<String>,
 }
 
 /// A TMDB lookup failed (not: TMDB does not know the title).
