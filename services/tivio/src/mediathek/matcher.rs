@@ -9,7 +9,7 @@ use super::filmliste::{Entry, Variant};
 use super::index::MediathekIndex;
 use super::normalize::{
     counter_numbers, entry_episode_candidates, episode_name_candidates, head_names_series,
-    is_generic_episode, key, part_counter, strip_suffixes,
+    is_generic_episode, key, part_counter, strip_suffixes, topic_season,
 };
 
 /// Largest relative deviation of an entry's duration from TMDB's runtime.
@@ -118,7 +118,8 @@ pub fn match_movie(idx: &MediathekIndex, f: &MovieFacts, title_unique: bool) -> 
 ///
 /// A match is *strict* when the entry's topic is a series title and its
 /// episode key one of the episode's names, as written; it needs nothing
-/// more. Any other match (a topic with a suffix, `Tatort aus Österreich`, or
+/// more, unless TVDB lists another episode of that name
+/// ([`EpisodeFacts::ambiguous_names`]): then only its numbers confirm it. Any other match (a topic with a suffix, `Tatort aus Österreich`, or
 /// only a core name in common, `Eisner & Fellner - 63 - Dann sind wir Helden`
 /// against `Dann sind wir Helden`) needs one confirmation (see [`relaxed`]).
 /// The year is checked for both. Entries left that share no core name, or
@@ -172,6 +173,13 @@ pub fn match_episode_explained(
                 let mut shared = shared_names(&candidates, names.iter());
                 if !shared.contains(&e.key_episode) {
                     shared.push(e.key_episode.clone());
+                }
+                // Another episode of the series carries the name (an old and a
+                // new Tatort `X`): only numbers tell which one this is.
+                if shared.iter().all(|c| f.ambiguous_names.contains(c))
+                    && !counter_numbers(&title, &e.topic).is_some_and(|n| f.numbers.contains(&n))
+                {
+                    continue;
                 }
                 (shared, false)
             } else {
@@ -326,13 +334,17 @@ fn shared_names<'a>(candidates: &[String], names: impl Iterator<Item = &'a Name>
 /// of a known runtime; only where the year could be compared or is known
 /// nowhere, and under a topic with a suffix only when the title's head names
 /// the series), by its counters (`(S26/E13)`, or `Staffel S` and `(E/N)`,
-/// see [`counter_numbers`]) being the episode's numbers, or by a broadcast
-/// from [`PRE_RELEASE_DAYS`] before to [`AIRED_WINDOW_DAYS`] after a first
-/// airing. A rerun without a year (`Siebenschläfer` under `Tatort`) is
-/// confirmed by its duration too when its topic is exactly the series' and
-/// every shared name is one of [`EpisodeFacts::unique_names`]; then the
-/// second value is `true`, and no other entry may carry the name (see
-/// [`alone_with_name`]). `None` without confirmation, and whatever else
+/// see [`counter_numbers`]; only under the series' own topic, with the
+/// series as the title's head, or under a topic of seasons) being the
+/// episode's numbers, or by a broadcast from [`PRE_RELEASE_DAYS`] before
+/// (only under the own topic or head) to [`AIRED_WINDOW_DAYS`] after a
+/// first airing. Where every shared name is one of
+/// [`EpisodeFacts::ambiguous_names`], only the numbers confirm. A rerun
+/// without a year (`Siebenschläfer` under `Tatort`) is confirmed by its
+/// duration too when its topic is exactly the series', every shared name is
+/// one of [`EpisodeFacts::unique_names`] and TVDB's list reaches the
+/// broadcast ([`EpisodeFacts::list_aired_until`]); then the second value is
+/// `true`, and no other entry may carry the name (see [`alone_with_name`]). `None` without confirmation, and whatever else
 /// confirms when the duration is outside [`EPISODE_RUNTIME_VETO`] of every
 /// known runtime.
 ///
@@ -356,7 +368,14 @@ fn relaxed(
     if !f.runtime_min.is_empty() && !runs_within(EPISODE_RUNTIME_VETO) {
         return None;
     }
-    let by_numbers = counter_numbers(title, &e.topic).is_some_and(|n| f.numbers.contains(&n));
+    // Numbers only count under the series' own topic (or with the series as
+    // the title's head) or a topic of seasons: `Tatort Syrien` counts its
+    // documentaries by year like TVDB counts Tatort (`(S2025/E02)`).
+    let exact_topic = series.contains(&e.key_topic);
+    let own_series = exact_topic || head_names_series(title, series);
+    let numbers_count = own_series || topic_season(&e.topic).is_some();
+    let by_numbers =
+        numbers_count && counter_numbers(title, &e.topic).is_some_and(|n| f.numbers.contains(&n));
     let entry_part = part_counter(title);
     let fitting = names.iter().filter(|name| match (name.part, entry_part) {
         (Some((a, _)), Some((b, _))) => a == b,
@@ -375,21 +394,35 @@ fn relaxed(
     // A rerun carries no year, but where the series has no other episode of
     // that name and the entry is listed under the series' own topic, its
     // duration identifies it as well.
+    if by_numbers {
+        return Some((shared, false));
+    }
+    // A name another episode of the series carries too (an old and a new
+    // Tatort `X`) says nothing by itself: then only numbers confirm.
+    if shared.iter().all(|c| f.ambiguous_names.contains(c)) {
+        return None;
+    }
     let year_compared = e.year.is_some() || f.years.is_empty();
-    let exact_topic = series.contains(&e.key_topic);
-    let own_series = exact_topic || head_names_series(title, series);
     let runtime_fits = runs_within(EPISODE_RUNTIME_TOLERANCE);
     let by_runtime = year_compared && own_series && runtime_fits;
+    // Before the first airing no runtime may be known to veto, so a release
+    // that early only counts under the series' own topic.
     let by_date = e.aired.is_some_and(|day| {
         f.first_aired.iter().any(|&first| {
             let from = first.saturating_sub(jiff::Span::new().days(PRE_RELEASE_DAYS));
             let last = first.saturating_add(jiff::Span::new().days(AIRED_WINDOW_DAYS));
-            from <= day && day <= last
+            from <= day && day <= last && (day >= first || own_series)
         })
     });
-    if by_runtime || by_numbers || by_date {
+    if by_runtime || by_date {
         return Some((shared, false));
     }
+    // A rerun: the name is unique in a TVDB list that reaches the broadcast
+    // (else a new episode of that name may be missing from it).
     let name_unique = shared.iter().all(|c| f.unique_names.contains(c));
-    (exact_topic && name_unique && runtime_fits).then_some((shared, true))
+    let list_reaches = e
+        .aired
+        .zip(f.list_aired_until)
+        .is_some_and(|(day, until)| until >= day);
+    (exact_topic && name_unique && list_reaches && runtime_fits).then_some((shared, true))
 }

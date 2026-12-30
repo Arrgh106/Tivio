@@ -126,6 +126,18 @@ pub enum TvdbError {
     NotFound,
 }
 
+/// An episode list with what is known about its completeness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpisodeList {
+    pub episodes: Vec<Episode>,
+    /// TVDB announced more pages than [`MAX_PAGES`]: episodes are missing.
+    pub truncated: bool,
+    /// The English list was needed to fill names or overviews and failed.
+    pub degraded: bool,
+    /// Ids of the episodes whose name was taken from the English list.
+    pub named_from_english: Vec<u64>,
+}
+
 /// One episode of a list in a given order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Episode {
@@ -178,6 +190,10 @@ struct Listing {
     /// The English fallback was needed but failed: kept only for
     /// [`FAILURE_TTL`], so it is tried again soon.
     degraded: bool,
+    /// More pages than [`MAX_PAGES`].
+    truncated: bool,
+    /// Ids of the episodes named from the English list.
+    named_from_english: Vec<u64>,
 }
 
 fn listing_ttl(listing: &Listing) -> Duration {
@@ -327,6 +343,21 @@ impl Tvdb {
         lang: &str,
         deadline: Instant,
     ) -> Result<Vec<Episode>, TvdbError> {
+        self.series_episode_list(creds, series_id, order, lang, deadline)
+            .await
+            .map(|list| list.episodes)
+    }
+
+    /// [`Tvdb::series_episodes`] with what is known about the list's
+    /// completeness (see [`EpisodeList`]).
+    pub async fn series_episode_list(
+        &self,
+        creds: &Credentials,
+        series_id: u64,
+        order: &str,
+        lang: &str,
+        deadline: Instant,
+    ) -> Result<EpisodeList, TvdbError> {
         if series_id == 0 || !is_segment(order, 16) || !is_segment(lang, 8) {
             return Err(TvdbError::Unexpected);
         }
@@ -334,17 +365,18 @@ impl Tvdb {
         let (this, creds) = (self.clone(), creds.clone());
         let (order, lang) = (key.1.clone(), key.2.clone());
         let listing = shared(&self.episodes, key, deadline, listing_ttl, async move {
-            let mut list = this
+            let (mut list, truncated) = this
                 .fetch_episodes(&creds, series_id, &order, &lang)
                 .await?;
             let mut degraded = false;
+            let mut named_from_english = Vec::new();
             if lang != FALLBACK_LANG
                 && list
                     .iter()
                     .any(|e| e.name.is_none() || e.overview.is_none())
             {
                 match this.english_episodes(&creds, series_id, &order).await {
-                    Ok(english) => fill_from_english(&mut list, &english),
+                    Ok(english) => named_from_english = fill_from_english(&mut list, &english),
                     Err(error) => {
                         tracing::debug!(
                             series = series_id,
@@ -358,10 +390,17 @@ impl Tvdb {
             Ok(Listing {
                 episodes: list,
                 degraded,
+                truncated,
+                named_from_english,
             })
         })
         .await?;
-        Ok(listing.episodes)
+        Ok(EpisodeList {
+            episodes: listing.episodes,
+            truncated: listing.truncated,
+            degraded: listing.degraded,
+            named_from_english: listing.named_from_english,
+        })
     }
 
     /// The English list of the lookup cache, fetched if need be. Bounded by
@@ -380,12 +419,14 @@ impl Tvdb {
             Instant::now() + TIMEOUT * MAX_PAGES,
             listing_ttl,
             async move {
-                let episodes = this
+                let (episodes, truncated) = this
                     .fetch_episodes(&creds, series_id, &order, FALLBACK_LANG)
                     .await?;
                 Ok(Listing {
                     episodes,
                     degraded: false,
+                    truncated,
+                    named_from_english: Vec::new(),
                 })
             },
         )
@@ -454,7 +495,7 @@ impl Tvdb {
         series_id: u64,
         order: &str,
         lang: &str,
-    ) -> Result<Vec<Episode>, TvdbError> {
+    ) -> Result<(Vec<Episode>, bool), TvdbError> {
         #[derive(Deserialize, Default)]
         #[serde(default)]
         struct Page {
@@ -493,7 +534,7 @@ impl Tvdb {
                     );
                     return Err(TvdbError::Unexpected);
                 }
-                return Ok(all);
+                return Ok((all, false));
             };
             let episodes = body.data.and_then(|d| d.episodes).unwrap_or_default();
             all.extend(episodes.into_iter().filter_map(RawEpisode::into_episode));
@@ -503,7 +544,7 @@ impl Tvdb {
                 .and_then(|l| l.next)
                 .is_none_or(|next| next.trim().is_empty())
             {
-                return Ok(all);
+                return Ok((all, false));
             }
         }
         tracing::warn!(
@@ -511,7 +552,7 @@ impl Tvdb {
             pages = MAX_PAGES,
             "TVDB-Folgenliste nach der Höchstzahl an Seiten abgeschnitten"
         );
-        Ok(all)
+        Ok((all, true))
     }
 
     /// The series whose name matches `query` (at most [`MAX_HITS`], TVDB's
@@ -988,19 +1029,23 @@ fn image_url(value: String) -> Option<String> {
 
 /// Fills names and overviews TVDB lacks in the asked language from the
 /// English list (matched by episode id).
-fn fill_from_english(list: &mut [Episode], english: &[Episode]) {
+/// Returns the ids of the episodes whose name was filled.
+fn fill_from_english(list: &mut [Episode], english: &[Episode]) -> Vec<u64> {
     let by_id: HashMap<u64, &Episode> = english.iter().map(|e| (e.id, e)).collect();
+    let mut named = Vec::new();
     for episode in list {
         let Some(en) = by_id.get(&episode.id) else {
             continue;
         };
-        if episode.name.is_none() {
+        if episode.name.is_none() && en.name.is_some() {
             episode.name.clone_from(&en.name);
+            named.push(episode.id);
         }
         if episode.overview.is_none() {
             episode.overview.clone_from(&en.overview);
         }
     }
+    named
 }
 
 #[derive(Deserialize, Default)]

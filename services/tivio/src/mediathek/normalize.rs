@@ -111,11 +111,7 @@ pub fn head_names_series(title: &str, series_keys: &[String]) -> bool {
 /// title with `(<E>/<N>)`. `None` when a title counter names another season
 /// than the topic.
 pub fn counter_numbers(title: &str, topic: &str) -> Option<(u32, u32)> {
-    let topic = key(topic);
-    let mut words = topic.split(' ');
-    let topic_season = words
-        .find(|w| *w == "staffel")
-        .and_then(|_| number(words.next()?));
+    let topic_season = topic_season(topic);
     if let Some((season, episode)) = season_counter(title) {
         return topic_season
             .is_none_or(|s| s == season)
@@ -123,6 +119,14 @@ pub fn counter_numbers(title: &str, topic: &str) -> Option<(u32, u32)> {
     }
     let (episode, _) = part_counter(title)?;
     Some((topic_season?, episode))
+}
+
+/// The `<S>` of a topic with `Staffel <S>` (`Die Rosenheim-Cops Staffel 4`).
+pub fn topic_season(topic: &str) -> Option<u32> {
+    let topic = key(topic);
+    let mut words = topic.split(' ');
+    words.find(|w| *w == "staffel")?;
+    number(words.next()?)
 }
 
 /// The first `(S<s>/E<e>)` or `S<s>E<e>` counter of `title` as `(s, e)`.

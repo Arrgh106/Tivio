@@ -367,6 +367,140 @@ async fn tvdb_server_named(series: u64, name: &str, others: &[&str]) -> MockServ
     server
 }
 
+/// A TVDB server whose series `series` lists `deu` and `eng` (every page the
+/// same, with a next page announced when `endless`).
+async fn tvdb_server_lists(series: u64, deu: Value, eng: Value, endless: bool) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {"token": "t"}})))
+        .mount(&server)
+        .await;
+    let next = endless.then_some("more");
+    for (lang, episodes) in [("deu", deu), ("eng", eng)] {
+        get_json(
+            &server,
+            &format!("/series/{series}/episodes/default/{lang}"),
+            None,
+            json!({"data": {"episodes": episodes}, "links": {"next": next}}),
+        )
+        .await;
+    }
+    server
+}
+
+/// The wanted episode 901 (S02E03) named `name`, and `others` other
+/// episodes, each named `other` and its number.
+fn listed(name: Option<&str>, others: usize, other: Option<&str>) -> Value {
+    let mut episodes = vec![json!({
+        "id": 901, "seasonNumber": 2, "number": 3, "name": name,
+        "aired": "2025-10-12", "runtime": 90, "overview": "o"
+    })];
+    for i in 0..others {
+        episodes.push(json!({
+            "id": 1000 + i, "seasonNumber": 1, "number": i + 1,
+            "name": other.map(|o| format!("{o} {i}")), "aired": "2026-11-01", "overview": "o"
+        }));
+    }
+    Value::Array(episodes)
+}
+
+async fn facts_of(srv: &MockServer, series: u64) -> tivio::mediathek::facts::EpisodeFacts {
+    let tmdb_srv = MockServer::start().await;
+    let client = tvdb(srv);
+    let c = creds();
+    episode_facts(
+        &tmdb(&tmdb_srv, None),
+        Some((&client, &c)),
+        &request(None, Some(series)),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_complete_list_gives_unique_names_and_its_last_date() {
+    let name = Some("Siebenschläfer");
+    let srv = tvdb_server_lists(
+        8101,
+        listed(name, 30, Some("Anders")),
+        listed(name, 30, Some("Other")),
+        false,
+    )
+    .await;
+    let facts = facts_of(&srv, 8101).await;
+    assert_eq!(facts.unique_names, vec!["siebenschlafer"]);
+    assert!(facts.ambiguous_names.is_empty());
+    assert_eq!(facts.list_aired_until, Some(jiff::civil::date(2026, 11, 1)));
+}
+
+#[tokio::test]
+async fn a_truncated_list_claims_no_unique_name() {
+    let name = Some("Siebenschläfer");
+    let srv = tvdb_server_lists(
+        8102,
+        listed(name, 3, Some("Anders")),
+        listed(name, 3, Some("Other")),
+        true,
+    )
+    .await;
+    let facts = facts_of(&srv, 8102).await;
+    assert_eq!(facts.episode_titles, vec!["Siebenschläfer"]);
+    assert!(facts.unique_names.is_empty(), "{:?}", facts.unique_names);
+}
+
+#[tokio::test]
+async fn a_name_only_from_the_english_list_claims_no_uniqueness() {
+    // TVDB has no German name: the German list takes the English one.
+    let srv = tvdb_server_lists(
+        8103,
+        listed(None, 30, Some("Anders")),
+        listed(Some("Seven Sleepers"), 30, Some("Other")),
+        false,
+    )
+    .await;
+    let facts = facts_of(&srv, 8103).await;
+    assert_eq!(facts.episode_titles, vec!["Seven Sleepers"]);
+    // The German list does not know the name: no claim at all, not even
+    // from the English list.
+    assert!(facts.unique_names.is_empty(), "{:?}", facts.unique_names);
+}
+
+#[tokio::test]
+async fn an_english_list_missing_names_adds_no_claim_of_its_own() {
+    let srv = tvdb_server_lists(
+        8106,
+        listed(Some("Siebenschläfer"), 30, Some("Anders")),
+        listed(Some("Seven Sleepers"), 30, None),
+        false,
+    )
+    .await;
+    let facts = facts_of(&srv, 8106).await;
+    assert_eq!(facts.unique_names, vec!["siebenschlafer"]);
+}
+
+#[tokio::test]
+async fn a_list_missing_many_names_claims_no_uniqueness() {
+    // 30 episodes, none of them named in any language.
+    let name = Some("Siebenschläfer");
+    let srv = tvdb_server_lists(8104, listed(name, 30, None), listed(name, 30, None), false).await;
+    let facts = facts_of(&srv, 8104).await;
+    assert_eq!(facts.episode_titles, vec!["Siebenschläfer"]);
+    assert!(facts.unique_names.is_empty(), "{:?}", facts.unique_names);
+    // A few unnamed ones (1 of 30, about 3 %) are tolerated.
+    let mut deu = listed(name, 29, Some("Anders"));
+    deu.as_array_mut()
+        .unwrap()
+        .push(json!({"id": 1999, "seasonNumber": 9, "number": 9, "aired": "2026-11-01"}));
+    let mut eng = listed(name, 29, Some("Other"));
+    eng.as_array_mut()
+        .unwrap()
+        .push(json!({"id": 1999, "seasonNumber": 9, "number": 9, "aired": "2026-11-01"}));
+    let srv = tvdb_server_lists(8105, deu, eng, false).await;
+    let facts = facts_of(&srv, 8105).await;
+    assert_eq!(facts.unique_names, vec!["siebenschlafer"]);
+}
+
 #[tokio::test]
 async fn tvdb_names_no_other_episode_carries_are_unique() {
     let tmdb_srv = MockServer::start().await;
@@ -386,6 +520,8 @@ async fn tvdb_names_no_other_episode_carries_are_unique() {
         facts.unique_names,
         vec!["winkler schnabel 19 siebenschlafer", "siebenschlafer"]
     );
+    assert!(facts.ambiguous_names.is_empty());
+    assert_eq!(facts.list_aired_until, Some(date(2025, 10, 12)));
     // Another episode of the same core name (an old Tatort "Siebenschläfer"):
     // not unique.
     let srv = tvdb_server_named(8002, name, &["Team - 210 - Siebenschläfer"]).await;
@@ -398,6 +534,7 @@ async fn tvdb_names_no_other_episode_carries_are_unique() {
     .await
     .unwrap();
     assert!(facts.unique_names.is_empty(), "{:?}", facts.unique_names);
+    assert_eq!(facts.ambiguous_names, vec!["siebenschlafer"]);
     let srv = tvdb_server_named(8003, name, &["Siebenschläfer"]).await;
     let client = tvdb(&srv);
     let facts = episode_facts(
@@ -408,6 +545,7 @@ async fn tvdb_names_no_other_episode_carries_are_unique() {
     .await
     .unwrap();
     assert!(facts.unique_names.is_empty(), "{:?}", facts.unique_names);
+    assert_eq!(facts.ambiguous_names, vec!["siebenschlafer"]);
 }
 
 #[tokio::test]
