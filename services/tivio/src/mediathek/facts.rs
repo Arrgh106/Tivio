@@ -201,12 +201,18 @@ pub async fn episode_facts(
     req: &EpisodeRequest,
 ) -> Option<EpisodeFacts> {
     // Both services at once (a cold lookup of either can take long), each
-    // into its own facts; merged in a fixed order, TMDB first.
-    let (mut facts, mut from_tvdb) = (EpisodeFacts::default(), EpisodeFacts::default());
+    // into its own facts; merged in a fixed order, TMDB first. TMDB's
+    // episode is kept apart from its series names until TVDB's names
+    // confirm it.
+    let (mut facts, mut tmdb_episode, mut from_tvdb) = (
+        EpisodeFacts::default(),
+        EpisodeFacts::default(),
+        EpisodeFacts::default(),
+    );
     let ((), tvdb_episode) = tokio::join!(
         async {
             if let Some(series) = req.tmdb_series {
-                tmdb_part(tmdb, series, req, &mut facts).await;
+                tmdb_part(tmdb, series, req, &mut facts, &mut tmdb_episode).await;
             }
         },
         async {
@@ -224,7 +230,16 @@ pub async fn episode_facts(
         (req.tmdb_numbers, req.tmdb_series, &tvdb_episode)
         && let Some(numbers) = tmdb_numbers_by_date(tmdb, series, episode, list, &req.lang).await
     {
-        tmdb_episode_part(tmdb, series, numbers, &req.lang, &mut facts).await;
+        tmdb_episode_part(tmdb, series, numbers, &req.lang, &mut tmdb_episode).await;
+    }
+    if contradicts(&tmdb_episode, &from_tvdb.episode_titles) {
+        tracing::debug!(
+            tmdb_series = req.tmdb_series,
+            tvdb_series = req.tvdb_series,
+            "TMDB-Folge widerspricht TVDB"
+        );
+    } else {
+        merge(&mut facts, tmdb_episode);
     }
     merge(&mut facts, from_tvdb);
     (!facts.series_titles.is_empty() || !facts.episode_titles.is_empty()).then_some(facts)
@@ -257,14 +272,44 @@ fn push_new<T: PartialEq>(list: &mut Vec<T>, items: impl IntoIterator<Item = T>)
     }
 }
 
-async fn tmdb_part(tmdb: &ScopedTmdb, series: u64, req: &EpisodeRequest, out: &mut EpisodeFacts) {
+/// TMDB's part of [`episode_facts`]: the series' names into `out`, the
+/// facts of its episode by `tmdb_numbers` into `episode`.
+async fn tmdb_part(
+    tmdb: &ScopedTmdb,
+    series: u64,
+    req: &EpisodeRequest,
+    out: &mut EpisodeFacts,
+    episode: &mut EpisodeFacts,
+) {
     if let Some(d) = details(tmdb, MediaKind::Series, series, &req.lang).await {
         push_title(&mut out.series_titles, d.title);
         push_title(&mut out.series_titles, d.original_title);
     }
     if let Some(numbers) = req.tmdb_numbers {
-        tmdb_episode_part(tmdb, series, numbers, &req.lang, out).await;
+        tmdb_episode_part(tmdb, series, numbers, &req.lang, episode).await;
     }
+}
+
+/// Whether TMDB's episode `tmdb` contradicts TVDB's names `tvdb`: TMDB
+/// found an episode, TVDB named its own (a name that is no mere number, see
+/// [`episode_name_candidates`]), and no name of TMDB's shares a candidate
+/// with one of TVDB's (TMDB's date or numbers point at another episode; a
+/// TMDB episode without a name of its own confirms nothing either). Then
+/// none of TMDB's facts of the episode count; without a TVDB name they all
+/// do.
+fn contradicts(tmdb: &EpisodeFacts, tvdb: &[String]) -> bool {
+    let theirs: Vec<String> = tvdb
+        .iter()
+        .flat_map(|n| episode_name_candidates(n))
+        .collect();
+    if tmdb.numbers.is_empty() || theirs.is_empty() {
+        return false;
+    }
+    !tmdb
+        .episode_titles
+        .iter()
+        .flat_map(|n| episode_name_candidates(n))
+        .any(|c| theirs.contains(&c))
 }
 
 /// Names, year, runtime, date and numbers of TMDB's episode `numbers` of

@@ -5,7 +5,11 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use tivio::geo::GeoScope;
 use tivio::mediathek::facts::{EpisodeRequest, episode_facts, movie_facts, tmdb_same_title_movies};
+use tivio::mediathek::filmliste::{Entry, Variant};
+use tivio::mediathek::index::MediathekIndex;
+use tivio::mediathek::matcher::match_episode_explained;
 use tivio::net::NetPolicy;
 use tivio::tmdb::{ScopedTmdb, Tmdb};
 use tivio::tvdb::{Credentials, Tvdb};
@@ -653,6 +657,7 @@ async fn tmdb_numbers_by_the_tvdb_air_date_when_tvdb_counts_seasons_by_year() {
     .await;
     let tvdb_srv = tvdb_server_by_year(9002, "2025-10-12", None).await;
     let facts = facts_by_date(&tmdb_srv, &tvdb_srv, &by_tvdb(9001, 9002)).await;
+    // TVDB's `Team - Nr - Titel` and TMDB's `Titel` agree: TMDB's facts stay.
     assert_eq!(facts.numbers, vec![(56, 24), (2025, 24)]);
     assert_eq!(
         facts.episode_titles,
@@ -687,7 +692,7 @@ async fn tmdb_numbers_by_date_need_one_episode_that_day() {
 #[tokio::test]
 async fn tmdb_numbers_by_date_try_the_previous_year_in_early_january() {
     // Aired on New Year's Day 2026, TMDB keeps it in its 2025 season.
-    let tmdb_srv = tmdb_by_year_server(9007, &[(30, "2026-01-01", "Neujahr")]).await;
+    let tmdb_srv = tmdb_by_year_server(9007, &[(30, "2026-01-01", "Siebenschläfer")]).await;
     let tvdb_srv = tvdb_server_by_year(9008, "2026-01-01", None).await;
     let facts = facts_by_date(&tmdb_srv, &tvdb_srv, &by_tvdb(9007, 9008)).await;
     assert_eq!(facts.numbers, vec![(56, 30), (2025, 24)]);
@@ -744,4 +749,147 @@ async fn tmdb_numbers_by_date_need_one_season_with_the_episode() {
     let tvdb_srv = tvdb_server_by_year(9014, "2025-10-12", None).await;
     let facts = facts_by_date(&server, &tvdb_srv, &by_tvdb(9013, 9014)).await;
     assert_eq!(facts.numbers, vec![(2025, 24)]);
+}
+
+/// Rosenheim-Cops season 26 (one episode a week) as TVDB lists it: E01-E04,
+/// 29 September to 20 October 2026.
+const ROSENHEIM_26: [(u32, &str, &str); 4] = [
+    (1, "2026-09-29", "Tod im Tiny House"),
+    (2, "2026-10-06", "Ufos und Umzugspläne"),
+    (3, "2026-10-13", "Mord und andere Ordnungswidrigkeiten"),
+    (4, "2026-10-20", "Der letzte Ton"),
+];
+
+async fn rosenheim_tvdb(series: u64) -> MockServer {
+    let episodes: Vec<Value> = ROSENHEIM_26
+        .iter()
+        .map(|(n, d, name)| {
+            json!({"id": 12_011_372 + u64::from(*n), "seasonNumber": 26, "number": n,
+                   "name": name, "aired": d, "runtime": 45, "overview": "o"})
+        })
+        .collect();
+    let server = tvdb_server_lists(series, json!(episodes), json!(episodes), false).await;
+    get_json(
+        &server,
+        &format!("/series/{series}/extended"),
+        None,
+        json!({"data": {"id": series, "name": "Die Rosenheim-Cops", "status": {"id": 1, "name": "Continuing"}}}),
+    )
+    .await;
+    server
+}
+
+/// TMDB's season 26 of the Rosenheim-Cops with each episode dated a week
+/// late: on TVDB's day of E03 TMDB has its E02.
+async fn rosenheim_tmdb_a_week_late(id: u64) -> MockServer {
+    let server = MockServer::start().await;
+    get_json(
+        &server,
+        &format!("/3/tv/{id}"),
+        Some("de-DE"),
+        json!({"name": "Die Rosenheim-Cops", "first_air_date": "2002-01-08", "seasons": [
+            {"season_number": 26, "air_date": "2026-10-06"}
+        ]}),
+    )
+    .await;
+    let list: Vec<Value> = ROSENHEIM_26
+        .iter()
+        .map(|(n, d, name)| {
+            let late = d.parse::<jiff::civil::Date>().unwrap() + jiff::Span::new().days(7);
+            json!({"episode_number": n, "air_date": late.to_string(), "name": name, "runtime": 44})
+        })
+        .collect();
+    for lang in ["de-DE", "en-US"] {
+        get_json(
+            &server,
+            &format!("/3/tv/{id}/season/26"),
+            Some(lang),
+            json!({"episodes": list}),
+        )
+        .await;
+    }
+    server
+}
+
+/// A ZDF entry of the Rosenheim-Cops.
+fn zdf(title: &str, aired: jiff::civil::Date, variant: Variant, url: &str) -> Entry {
+    let key = tivio::mediathek::normalize::key;
+    Entry {
+        channel: "ZDF".into(),
+        topic: "Die Rosenheim-Cops".into(),
+        title: title.into(),
+        key_title: key(title),
+        key_topic: key("Die Rosenheim-Cops"),
+        key_episode: key(&tivio::mediathek::normalize::strip_suffixes(title)),
+        year: Some(aired.year().unsigned_abs()),
+        aired: Some(aired),
+        duration_secs: 2599,
+        geo: GeoScope::Unrestricted,
+        variant,
+        url: url.into(),
+        url_hd: None,
+        url_low: None,
+        subtitle: None,
+    }
+}
+
+/// TMDB's episode of TVDB's day carries another episode's name (TMDB dates a
+/// week off): all of TMDB's facts of it are left out, so the entries of
+/// S26E03 are found (not "mehrdeutig" between E02 and E03). The same for
+/// genuine TMDB numbers that name another episode.
+#[tokio::test]
+async fn a_tmdb_episode_that_contradicts_tvdb_is_left_out() {
+    let tmdb_srv = rosenheim_tmdb_a_week_late(9601).await;
+    let tvdb_srv = rosenheim_tvdb(9602).await;
+    let req = EpisodeRequest {
+        tmdb_series: Some(9601),
+        tmdb_numbers: None,
+        tvdb_series: Some(9602),
+        tvdb_episode: None,
+        tvdb_aired_numbers: Some((26, 3)),
+        lang: "de-DE".into(),
+    };
+    let facts = facts_by_date(&tmdb_srv, &tvdb_srv, &req).await;
+    assert_eq!(
+        facts.episode_titles,
+        vec!["Mord und andere Ordnungswidrigkeiten"]
+    );
+    assert_eq!(facts.numbers, vec![(26, 3)]);
+    assert_eq!(facts.runtime_min, vec![45]);
+    assert_eq!(facts.first_aired, vec![date(2026, 10, 13)]);
+    assert_eq!(facts.years, vec![2026]);
+    // The series' names stay.
+    assert!(
+        facts
+            .series_titles
+            .contains(&"Die Rosenheim-Cops".to_owned())
+    );
+
+    let mut entries = Vec::new();
+    for (n, d, name) in ROSENHEIM_26.iter().skip(1) {
+        let aired: jiff::civil::Date = d.parse().unwrap();
+        let title = format!("{name} (S26/E0{n})");
+        entries.push(zdf(
+            &format!("{title} (Audiodeskription)"),
+            aired,
+            Variant::AudioDescription,
+            &format!("e{n}-ad"),
+        ));
+        entries.push(zdf(&title, aired, Variant::Normal, &format!("e{n}")));
+    }
+    let idx = MediathekIndex::new(entries);
+    let (found, why) = match_episode_explained(&idx, &facts);
+    let urls: Vec<&str> = found.iter().map(|e| e.url.as_str()).collect();
+    assert_eq!(urls, ["e3", "e3-ad"], "{why:?}");
+
+    // Genuine TMDB numbers that name another episode: left out as well.
+    let mut req = req;
+    req.tmdb_numbers = Some((26, 2));
+    let facts = facts_by_date(&tmdb_srv, &tvdb_srv, &req).await;
+    assert_eq!(
+        facts.episode_titles,
+        vec!["Mord und andere Ordnungswidrigkeiten"]
+    );
+    assert_eq!(facts.numbers, vec![(26, 3)]);
+    assert_eq!(facts.runtime_min, vec![45]);
 }

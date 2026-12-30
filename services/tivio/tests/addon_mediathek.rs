@@ -981,8 +981,9 @@ async fn mediathek_episodes_ask_tmdb_only_by_its_numbers() {
     let plain = stream_list(&app, &key, &format!("series/{TATORT_A}:1:2"), None).await;
     // By fixed id without Root's TMDB key (no mapping): the same.
     let by_id = stream_list(&app, &key, &format!("series/{TATORT_A}:tvdb:5102"), None).await;
-    // By fixed id, mapped to TMDB's S1E5: TMDB's name decides (TVDB's
-    // matches nothing).
+    // By fixed id, mapped to TMDB's S1E5: TMDB is asked, but its name
+    // contradicts TVDB's ("Irgendwas"), so none of TMDB's facts count and
+    // nothing is found (a wrong match is worse than none).
     set_central_tmdb_key(&pool, Some("central-key")).await;
     let mapped = stream_list(&app, &key, &format!("series/{TATORT_B}:tvdb:5202"), None).await;
     set_central_tmdb_key(&pool, None).await;
@@ -995,7 +996,7 @@ async fn mediathek_episodes_ask_tmdb_only_by_its_numbers() {
 
     assert_eq!(sorted_urls(&plain), want, "{plain:?}");
     assert_eq!(sorted_urls(&by_id), want, "{by_id:?}");
-    assert_eq!(sorted_urls(&mapped), want, "{mapped:?}");
+    assert!(mediathek_streams(&mapped).is_empty(), "{mapped:?}");
     assert_eq!(sorted_urls(&tmdb_list), want, "{tmdb_list:?}");
     let asked = tmdb.received_requests().await.unwrap();
     let seasons = |p: &str| asked.iter().filter(|r| r.url.path() == p).count();
