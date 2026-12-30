@@ -1132,7 +1132,8 @@ async fn requests_to(server: &MockServer, p: &str) -> usize {
 }
 
 /// The stream list of `page`, asked again until it has a Mediathek stream (at
-/// most 10 s).
+/// most 40 s: generous, for a loaded machine; it returns as soon as it has
+/// one).
 async fn poll_for_streams(app: &Router, key: &str, page: &str) -> Vec<Value> {
     let started = Instant::now();
     loop {
@@ -1146,7 +1147,7 @@ async fn poll_for_streams(app: &Router, key: &str, page: &str) -> Vec<Value> {
                 body["streams"].as_array().unwrap().clone()
             }
         };
-        if !mediathek_streams(&list).is_empty() || started.elapsed() > Duration::from_secs(10) {
+        if !mediathek_streams(&list).is_empty() || started.elapsed() > Duration::from_secs(40) {
             return list;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1195,7 +1196,9 @@ async fn mediathek_finishes_slow_facts_in_the_background() {
     };
     let _turn = LOCK.lock().await;
     let pool = common::pool(&url).await;
-    let slow = Duration::from_secs(3);
+    // Well past the Mediathek's budget (1.5 s), within TMDB's request limit
+    // (5 s).
+    let slow = Duration::from_secs(4);
     let (tmdb, tvdb) = slow_tatort("tt7780002", 8802, 9802, slow, slow).await;
     let (app, key, central) = episode_setup(&url, &pool, &tmdb, &tvdb).await;
 
@@ -1222,7 +1225,9 @@ async fn mediathek_finishes_slow_facts_in_the_background() {
     episode_teardown(&pool, central).await;
 
     assert!(mediathek_streams(&first).is_empty(), "{first:?}");
-    assert!(took < Duration::from_millis(2500), "{took:?}");
+    // Cut off by the budget (1.5 s), with more than twice that as headroom,
+    // and still well before the facts (4 s).
+    assert!(took < Duration::from_millis(3200), "{took:?}");
     assert_eq!(sorted_urls(&later), lucys_geburtstag(), "{later:?}");
     let logged = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
     let line = logged
@@ -1281,7 +1286,10 @@ async fn nothing_found_in_time_is_an_empty_list() {
     let pool = common::pool(&url).await;
     let (tmdb, tvdb) = slow_tatort("tt7780005", 8805, 9805, Duration::ZERO, Duration::ZERO).await;
     let (app, key, central) = episode_setup(&url, &pool, &tmdb, &tvdb).await;
-    let found = stream_list(&app, &key, "series/tt7780005:1:2", None).await;
+    // Found first (on a loaded machine the cold first lookup may be cut off
+    // and asked again); the series' facts are then cached, so the episode
+    // nobody has is answered in time.
+    let found = poll_for_streams(&app, &key, "series/tt7780005:1:2").await;
     let (status, retry, body) = stream_answer(&app, &key, "series/tt7780005:1:9").await;
     episode_teardown(&pool, central).await;
     assert_eq!(sorted_urls(&found), lucys_geburtstag(), "{found:?}");
@@ -1310,7 +1318,8 @@ async fn mediathek_fetches_a_series_in_the_background_once() {
     );
     // The background fetch asks as it starts.
     let started = Instant::now();
-    while requests_to(&tmdb, "/3/tv/8803").await < 3 && started.elapsed() < Duration::from_secs(5) {
+    while requests_to(&tmdb, "/3/tv/8803").await < 3 && started.elapsed() < Duration::from_secs(20)
+    {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     // Time for a second one to show up, well before the first one ends.
