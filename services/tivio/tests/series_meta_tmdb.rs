@@ -1533,3 +1533,144 @@ async fn tmdb_key_db_error_is_unavailable() {
         Some(tivio::series_meta::MetaError::Unavailable)
     );
 }
+
+/// `GET /addon/{key}/stream/series/{id}.json` as it is: status,
+/// `Retry-After`, body (`Null` when empty).
+async fn stream_answer(app: &Router, key: &str, id: &str) -> (StatusCode, Option<String>, Value) {
+    let req = Request::builder()
+        .uri(format!("/addon/{key}/stream/series/{id}.json"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let retry = resp
+        .headers()
+        .get(axum::http::header::RETRY_AFTER)
+        .map(|v| v.to_str().unwrap().to_owned());
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        retry,
+        serde_json::from_slice(&body).unwrap_or(Value::Null),
+    )
+}
+
+/// TMDB series `tmdb` with one episode (`tmdb * 10 + 1`, S1E1) whose season
+/// list comes after `delay`.
+async fn slow_series(server: &MockServer, tmdb: u64, delay: std::time::Duration) {
+    Mock::given(method("GET"))
+        .and(path(format!("/3/tv/{tmdb}")))
+        .and(query_param("language", "de-DE"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": tmdb, "name": "Langsam", "first_air_date": "2021-03-01",
+            "seasons": [{"season_number": 1}],
+            "external_ids": {"imdb_id": null, "tvdb_id": null}
+        })))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/3/tv/{tmdb}/season/1")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"episodes": [
+                    {"id": tmdb * 10 + 1, "season_number": 1, "episode_number": 1,
+                     "name": "Eins", "air_date": "2021-03-01", "runtime": 30}
+                ]}))
+                .set_delay(delay),
+        )
+        .mount(server)
+        .await;
+}
+
+async fn requests_to(server: &MockServer, p: &str) -> usize {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == p)
+        .count()
+}
+
+/// The stream answer of `id`, asked again while it is `503` (at most 30 s).
+async fn poll_streams(app: &Router, key: &str, id: &str) -> (StatusCode, Value) {
+    let started = std::time::Instant::now();
+    loop {
+        let (status, _, body) = stream_answer(app, key, id).await;
+        if status != StatusCode::SERVICE_UNAVAILABLE
+            || started.elapsed() > std::time::Duration::from_secs(30)
+        {
+            return (status, body);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
+/// TMDB's list slower than the budget for a `tmdb:` video id: `503` with
+/// `Retry-After` (not cached as a failure); the lookup goes on in the
+/// background, and the next request gets the streams. Two requests at once
+/// share one lookup (one season request).
+#[tokio::test]
+async fn slow_tmdb_list_goes_on_in_the_background() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    // Past the budget (4 s), within TMDB's own request limit (5 s).
+    let slow = std::time::Duration::from_millis(4500);
+    slow_series(&tmdb, 7102, slow).await;
+    let x = xtream(7102, 1).await;
+    let Some(s) = setup(
+        "slow_tmdb_list_goes_on_in_the_background",
+        &tvdb,
+        &tmdb,
+        &x,
+        None,
+    )
+    .await
+    else {
+        return;
+    };
+    let id = "tmdb:7102:tmdb:71021";
+    let (first, second) = tokio::join!(
+        stream_answer(&s.app, &s.key, id),
+        stream_answer(&s.app, &s.key, id)
+    );
+    let (status, body) = poll_streams(&s.app, &s.key, id).await;
+    let seasons = requests_to(&tmdb, "/3/tv/7102/season/1").await;
+    for (status, retry, body) in [first, second] {
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(retry.as_deref(), Some("5"));
+        assert_eq!(body, Value::Null);
+    }
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let urls: Vec<&str> = body["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["url"].as_str())
+        .collect();
+    assert!(urls.len() == 1 && urls[0].ends_with("/9001.mkv"), "{body}");
+    // One lookup for both requests and the polls after them.
+    assert_eq!(seasons, 1);
+}
+
+/// TMDB does not know the series: cached as an answer, as before (TMDB is
+/// asked once for two requests).
+#[tokio::test]
+async fn unknown_tmdb_series_is_cached() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    Mock::given(method("GET"))
+        .and(path("/3/tv/7104"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({"status_code": 34})))
+        .mount(&tmdb)
+        .await;
+    let x = xtream(7104, 1).await;
+    let Some(s) = setup("unknown_tmdb_series_is_cached", &tvdb, &tmdb, &x, None).await else {
+        return;
+    };
+    let (one, _) = meta(&s.app, &s.key, "tmdb:7104").await;
+    let (two, _) = meta(&s.app, &s.key, "tmdb:7104").await;
+    assert_eq!(one, StatusCode::NOT_FOUND);
+    assert_eq!(two, StatusCode::NOT_FOUND);
+    assert_eq!(requests_to(&tmdb, "/3/tv/7104").await, 1);
+}

@@ -223,8 +223,10 @@ There are two kinds of series answers. The app tells them apart by
   and an empty body: the list would be empty **and** a lookup was cut off
   because it took too long (a source, TVDB, TMDB or the Mediathek
   matching, typically right after a server restart), or the server's
-  database was briefly unavailable. The lookup goes on in the background, so
-  a request after `Retry-After` usually gets the streams.
+  database was briefly unavailable. Lookups at TVDB, TMDB and for the
+  Mediathek that were cut off go on in the background; a source that was
+  too slow and the database are simply asked again next time. So a request
+  after `Retry-After` often gets the streams, but not always.
 - On 503 the app shows a loading state, waits `Retry-After` seconds and asks
   the same `stream` once more. If that fails again, it goes on as with an
   empty list (“no streams”); it does not remember the 503 as “no streams”.

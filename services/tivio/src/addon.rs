@@ -520,8 +520,10 @@ async fn stream(
 
 /// `Retry-After` (seconds) of a stream list that came out empty because some
 /// lookup or source was cut off by its time limit (or the database could not
-/// be read): what was cut off goes on in the background, the next request
-/// usually has it. As [`META_RETRY_AFTER`].
+/// be read). Lookups at TVDB, TMDB (the `tmdb:` lists) and the Mediathek's
+/// facts go on in the background, so the next request often has them; a
+/// source that was too slow and the database are simply asked again. As
+/// [`META_RETRY_AFTER`].
 const STREAM_RETRY_AFTER: &str = META_RETRY_AFTER;
 
 tokio::task_local! {

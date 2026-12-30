@@ -234,9 +234,11 @@ Es gibt zwei Arten von Serienantworten. Die App unterscheidet sie an
   leerem Inhalt: Die Liste wäre leer **und** eine Abfrage wurde abgebrochen,
   weil sie zu lange dauerte (eine Quelle, TVDB, TMDB oder die Zuordnung der
   Mediathek, typisch direkt nach einem Neustart des Servers), oder die
-  Datenbank des Servers war kurz nicht erreichbar. Die Suche läuft im
-  Hintergrund weiter; eine Anfrage nach `Retry-After` bekommt meist die
-  Streams.
+  Datenbank des Servers war kurz nicht erreichbar. Abgebrochene Abrufe bei
+  TVDB, TMDB und für die Mediathek laufen im Hintergrund weiter; eine zu
+  langsame Quelle und die Datenbank werden beim nächsten Mal einfach erneut
+  gefragt. Eine Anfrage nach `Retry-After` bekommt darum oft die Streams,
+  aber nicht immer.
 - Bei 503 zeigt die App einen Ladezustand, wartet `Retry-After` Sekunden und
   fragt denselben `stream` noch einmal. Erst wenn das wieder scheitert, geht
   sie vor wie bei einer leeren Liste („keine Streams“); sie merkt sich die
