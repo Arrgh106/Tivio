@@ -229,6 +229,42 @@ async fn xtream(tmdb: u64, count: u32) -> MockServer {
     server
 }
 
+/// An Xtream source holding S1E1 (stream id 9001) of each of the TMDB
+/// series `tmdbs`.
+async fn xtream_of(tmdbs: &[u64]) -> MockServer {
+    let server = MockServer::start().await;
+    let api = |action: &str| {
+        Mock::given(method("GET"))
+            .and(path("/player_api.php"))
+            .and(query_param("action", action))
+    };
+    api("get_vod_streams")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+    let series: Vec<Value> = tmdbs
+        .iter()
+        .enumerate()
+        .map(|(i, t)| json!({"series_id": 70 + i, "name": format!("S{i}"), "tmdb": t.to_string()}))
+        .collect();
+    api("get_series")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!(series)))
+        .mount(&server)
+        .await;
+    for i in 0..tmdbs.len() {
+        api("get_series_info")
+            .and(query_param("series_id", (70 + i).to_string()))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"episodes": {"1": [
+                    {"id": 9001, "episode_num": 1, "container_extension": "mkv"}
+                ]}})),
+            )
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
 /// Season, number, TVDB id, premiere, file name (also the item id).
 type Playable = (u32, u32, Option<u64>, &'static str, &'static str);
 
@@ -1615,7 +1651,7 @@ async fn slow_tmdb_list_goes_on_in_the_background() {
     let _lock = LOCK.lock().await;
     let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
     // Past the budget (4 s), within TMDB's own request limit (5 s).
-    let slow = std::time::Duration::from_millis(4500);
+    let slow = std::time::Duration::from_millis(4200);
     slow_series(&tmdb, 7102, slow).await;
     let x = xtream(7102, 1).await;
     let Some(s) = setup(
@@ -1673,4 +1709,77 @@ async fn unknown_tmdb_series_is_cached() {
     assert_eq!(one, StatusCode::NOT_FOUND);
     assert_eq!(two, StatusCode::NOT_FOUND);
     assert_eq!(requests_to(&tmdb, "/3/tv/7104").await, 1);
+}
+
+/// Past the budget with every place in the background taken: no outcome,
+/// so `503` for every request waiting (never an empty list), nothing
+/// cached; with a last good list, that list.
+#[tokio::test]
+async fn slow_tmdb_list_without_a_place_in_the_background() {
+    let _lock = LOCK.lock().await;
+    let (tvdb, tmdb) = (tvdb_server().await, tmdb_server().await);
+    let slow = std::time::Duration::from_millis(4200);
+    slow_series(&tmdb, 7108, slow).await;
+    // 7109: the first season list at once, every later one slow.
+    Mock::given(method("GET"))
+        .and(path("/3/tv/7109/season/1"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"episodes": [
+                {"id": 71091, "season_number": 1, "episode_number": 1,
+                 "name": "Eins", "air_date": "2021-03-01", "runtime": 30}
+            ]})),
+        )
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&tmdb)
+        .await;
+    slow_series(&tmdb, 7109, slow).await;
+    let x = xtream_of(&[7108, 7109]).await;
+    let Some(s) = setup(
+        "slow_tmdb_list_without_a_place_in_the_background",
+        &tvdb,
+        &tmdb,
+        &x,
+        None,
+    )
+    .await
+    else {
+        return;
+    };
+    let (good, _) = meta(&s.app, &s.key, "tmdb:7109").await;
+    tivio::series_meta_tmdb::expire_fresh("tmdb:7109");
+
+    let held = tivio::series_meta_tmdb::hold_continuations();
+    // The second request joins a second later: its own deadline is past the
+    // lookup's, so it sees the lookup end without an outcome.
+    let later = |id: &'static str| {
+        let (app, key) = (s.app.clone(), s.key.clone());
+        async move {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            stream_answer(&app, &key, id).await
+        }
+    };
+    let id = "tmdb:7108:tmdb:71081";
+    let (first, second) = tokio::join!(stream_answer(&s.app, &s.key, id), later(id));
+    let stale_id = "tmdb:7109:tmdb:71091";
+    let (stale, stale_joined) =
+        tokio::join!(stream_answer(&s.app, &s.key, stale_id), later(stale_id));
+    drop(held);
+
+    assert_eq!(good, StatusCode::OK);
+    for (status, retry, body) in [first, second] {
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(retry.as_deref(), Some("5"));
+    }
+    // The last good list: the stream as before.
+    for (status, _, body) in [stale, stale_joined] {
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let urls: Vec<&str> = body["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["url"].as_str())
+            .collect();
+        assert!(urls.len() == 1 && urls[0].ends_with("/9001.mkv"), "{body}");
+    }
 }

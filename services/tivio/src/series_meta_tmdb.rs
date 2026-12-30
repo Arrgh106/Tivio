@@ -16,8 +16,10 @@
 //! and language runs at a time, in a task of its own; one past
 //! [`META_BUDGET`] is no failure: the request gets the last good list or
 //! 503 (nothing cached), the lookup goes on in the background (in TMDB's
-//! bulk lane, at most four at once, each a minute at most) and caches its
-//! outcome as any other. The same machinery as [`crate::series_meta`]'s,
+//! bulk lane, at most four of TMDB's lists at once, besides the four of
+//! [`crate::series_meta`], each a minute at most) and caches its outcome as
+//! any other. A single TMDB request slower than TMDB's own limit (5 s)
+//! still fails, and is cached as a failure. The same machinery as [`crate::series_meta`]'s,
 //! copied (its cache entries and outcomes differ). TMDB is asked with Root's central key
 //! ([`crate::tmdb_discover::api_key`]) in Root's language standard, else
 //! `de-DE`; no key reaches logs, errors or answers.
@@ -156,8 +158,11 @@ fn with_cache<K: Eq + std::hash::Hash + Clone, V: Clone, R>(
 
 /// Drops every cached list and availability; the last good lists stay.
 pub fn forget_all() {
-    with_running(HashMap::clear);
-    with_cache(&FRESH, |c| c.retain(|_, _| false));
+    // Under the lock of the running lookups, as they cache under it.
+    with_running(|running| {
+        running.clear();
+        with_cache(&FRESH, |c| c.retain(|_, _| false));
+    });
     with_cache(&AVAILABLE, |c| c.retain(|_, _| false));
 }
 
@@ -236,9 +241,12 @@ async fn shared(state: &AppState, series_key: &SeriesKey, lang: &str) -> Shared 
                 };
                 let (state, series_key) = (state.clone(), series_key.clone());
                 tokio::spawn(async move {
-                    let outcome = lookup(state, series_key, marker, deadline).await;
-                    // Nobody waiting any more is fine.
-                    let _ = tx.send(Some(outcome));
+                    // Out of time without a place in the background: no
+                    // outcome; the waiters see the channel closed (cut off).
+                    if let Some(outcome) = lookup(state, series_key, marker, deadline).await {
+                        // Nobody waiting any more is fine.
+                        let _ = tx.send(Some(outcome));
+                    }
                 });
                 rx
             }
@@ -246,12 +254,14 @@ async fn shared(state: &AppState, series_key: &SeriesKey, lang: &str) -> Shared 
     };
     let waited = tokio::time::timeout_at(deadline.into(), outcome.wait_for(Option::is_some)).await;
     match waited {
+        // An outcome, a failure too (cached as such).
         Ok(Ok(done)) => match done.clone() {
             Some(result) => result,
             None => late(&cache_key),
         },
         // Past the budget (the lookup goes on), or the lookup ended without
-        // an outcome (a panic, the runtime shutting down).
+        // an outcome (past the budget without a place in the background, a
+        // panic, the runtime shutting down).
         Ok(Err(_)) | Err(_) => {
             // A stream request for a `tmdb:` video id: "try again".
             crate::addon::note_cut_off();
@@ -276,13 +286,14 @@ fn late(cache_key: &MetaKey) -> Shared {
 /// lookup goes on in the background for at most [`CONTINUATION_LIMIT`]
 /// (its further TMDB requests in the bulk lane), unless
 /// [`MAX_CONTINUATIONS`] are running. The outcome is cached ([`settle`]);
-/// only running out of time without a continuation is not.
+/// running out of time without a continuation gives none (`None`, nothing
+/// cached).
 async fn lookup(
     state: AppState,
     series_key: SeriesKey,
     marker: RunningMarker,
     deadline: Instant,
-) -> Shared {
+) -> Option<Shared> {
     let lang = marker
         .key
         .as_ref()
@@ -324,11 +335,11 @@ async fn lookup(
             } else {
                 marker.finish(None);
             }
-            result
+            Some(result)
         }
         None => {
             marker.finish(None);
-            Err(MetaError::Unavailable)
+            None
         }
     }
 }
@@ -378,8 +389,9 @@ static RUNNING: Mutex<Option<HashMap<MetaKey, Running>>> = Mutex::new(None);
 static NEXT_LOOKUP: AtomicU64 = AtomicU64::new(0);
 /// Lookups going on past the budget in the background ([`Continuation`]).
 static CONTINUING: AtomicUsize = AtomicUsize::new(0);
-/// Lookups going on past [`META_BUDGET`] in the background, at most (all
-/// series together); beyond that one past the budget ends there.
+/// Lookups of TMDB's lists going on past [`META_BUDGET`] in the background,
+/// at most (all series together; [`crate::series_meta`] has its own four);
+/// beyond that one past the budget ends there.
 const MAX_CONTINUATIONS: usize = 4;
 /// A lookup going on in the background ends after this long at most.
 const CONTINUATION_LIMIT: Duration = Duration::from_secs(60);
@@ -447,6 +459,17 @@ impl Drop for Continuation {
     fn drop(&mut self) {
         CONTINUING.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// Every place for a lookup in the background, held until dropped (for
+/// tests: what happens with all of them taken).
+#[doc(hidden)]
+pub struct HeldContinuations(#[allow(dead_code)] Vec<Continuation>);
+
+/// Takes every free place for a lookup in the background (for tests).
+#[doc(hidden)]
+pub fn hold_continuations() -> HeldContinuations {
+    HeldContinuations(std::iter::from_fn(Continuation::take).collect())
 }
 
 /// The TMDB lane of a lookup: the bulk one once it goes on in the
@@ -561,7 +584,9 @@ async fn tmdb_series(
         SeriesKey::Imdb(imdb) => {
             match tmdb_discover::stored_for_imdb(state, tmdb_discover::Kind::Series, imdb).await {
                 Ok(Some(stored)) => Ok((stored.tmdb, true)),
-                _ => imdb_lookup(state, imdb, key).await.map(|id| (id, false)),
+                _ => imdb_lookup(state, imdb, key, background)
+                    .await
+                    .map(|id| (id, false)),
             }
         }
         SeriesKey::Tvdb(tvdb) => {
@@ -589,11 +614,15 @@ async fn tmdb_series(
 }
 
 /// TMDB's IMDb lookup (`/3/find`) for a series.
-async fn imdb_lookup(state: &AppState, imdb: &str, key: &str) -> Shared<u64> {
+async fn imdb_lookup(
+    state: &AppState,
+    imdb: &str,
+    key: &str,
+    background: &AtomicBool,
+) -> Shared<u64> {
     state
         .tmdb
-        .scoped(Some(key.to_owned()))
-        .imdb_to_tmdb_checked(imdb, MediaKind::Series)
+        .imdb_to_tmdb(lane(background), key, imdb, MediaKind::Series)
         .await
         .map_err(|_| MetaError::Unavailable)?
         .ok_or(MetaError::NotFound)
@@ -644,7 +673,7 @@ async fn fresh(
         && stored
         && let SeriesKey::Imdb(imdb) = series_key
     {
-        let other = imdb_lookup(state, imdb, &key).await?;
+        let other = imdb_lookup(state, imdb, &key, background).await?;
         if other != tmdb {
             tmdb = other;
             found = details(state, tmdb, lang, &key, background).await?;
