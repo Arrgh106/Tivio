@@ -795,6 +795,32 @@ fn zdf_season_and_episode_in_the_title_confirm() {
 }
 
 #[test]
+fn a_promotional_title_suffix_does_not_hide_the_name() {
+    // Rosenheim-Cops S26E01 as ZDF lists it, with its AD cut.
+    let entry = |title: &str, variant, url: &str| {
+        let mut e = made("ZDF", "Die Rosenheim-Cops", title, None, 2599, variant, url);
+        e.aired = Some(date(2026, 9, 29));
+        e
+    };
+    let idx = MediathekIndex::new([
+        entry(
+            "Tod im Tiny House - Neue Folgen (S26/E01) (Audiodeskription)",
+            Variant::AudioDescription,
+            "ad",
+        ),
+        entry(
+            "Tod im Tiny House - Neue Folgen (S26/E01)",
+            Variant::Normal,
+            "zdf",
+        ),
+    ]);
+    let mut f = episode(&["Die Rosenheim-Cops"], &["Tod im Tiny House"], Some(2026));
+    f.runtime_min = vec![45];
+    f.numbers = vec![(26, 1)];
+    assert_eq!(urls(&match_episode(&idx, &f)), ["zdf", "ad"]);
+}
+
+#[test]
 fn a_pre_release_confirms_by_date_up_to_30_days_before_the_first_airing() {
     let mut e = made(
         "ZDF",

@@ -464,6 +464,63 @@ fn entry_episode_candidates_drop_series_heads_and_counters() {
 }
 
 #[test]
+fn entry_episode_candidates_drop_promotional_suffixes() {
+    let c = |title: &str| {
+        normalize::entry_episode_candidates(
+            title,
+            "Die Rosenheim-Cops",
+            &["die rosenheim cops".to_owned()],
+        )
+    };
+    // ZDF's entry for Rosenheim-Cops S26E01, plain and as its AD cut.
+    for title in [
+        "Tod im Tiny House - Neue Folgen (S26/E01)",
+        "Tod im Tiny House - Neue Folgen (S26/E01) (Audiodeskription)",
+    ] {
+        let got = c(title);
+        assert!(
+            got.contains(&"tod im tiny house".to_owned()),
+            "{title}: {got:?}"
+        );
+    }
+    // Every phrase of the list, either dash, case and counters ignored.
+    for tail in [
+        "Neue Folge",
+        "neue folgen",
+        "Staffelfinale",
+        "Staffelauftakt",
+        "Finale",
+        "Doppelfolge",
+        "Erstausstrahlung",
+        "Zum ersten Mal im TV",
+        "NEUE FOLGE S26E01",
+    ] {
+        for dash in [" - ", " – "] {
+            let title = format!("Der letzte Ton{dash}{tail}");
+            let got = c(&title);
+            assert!(
+                got.contains(&"der letzte ton".to_owned()),
+                "{title}: {got:?}"
+            );
+        }
+    }
+    // The full title stays a candidate.
+    assert!(
+        c("Tod im Tiny House - Neue Folgen (S26/E01)")
+            .contains(&"tod im tiny house neue folgen".to_owned())
+    );
+    // Any other ` - ` tail is part of the name.
+    assert_eq!(c("Mord - Teil 2"), ["mord teil 2"]);
+    assert_eq!(c("Liebe - Neue Wege"), ["liebe neue wege"]);
+    assert_eq!(c("Finale"), ["finale"]);
+    assert_eq!(c("Das große Finale - Teil 1"), ["das grosse finale teil 1"]);
+    assert_eq!(
+        c("Tod im Tiny House - Neue Folgen und alte Fälle"),
+        ["tod im tiny house neue folgen und alte falle"]
+    );
+}
+
+#[test]
 fn counter_numbers_need_season_and_episode() {
     use normalize::counter_numbers as n;
     assert_eq!(

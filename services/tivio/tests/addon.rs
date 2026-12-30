@@ -101,6 +101,11 @@ async fn setup(test: &str) -> Option<(String, PgPool, Router)> {
 }
 
 async fn plex_source(pool: &PgPool, owner: UserId, name: &str, server: &MockServer) -> Source {
+    plex_source_at(pool, owner, name, server.uri()).await
+}
+
+/// [`plex_source`] at `url`.
+async fn plex_source_at(pool: &PgPool, owner: UserId, name: &str, url: String) -> Source {
     db::create_source(
         pool,
         &KEY,
@@ -109,7 +114,7 @@ async fn plex_source(pool: &PgPool, owner: UserId, name: &str, server: &MockServ
         NewSource {
             kind: SourceType::Plex,
             name: name.to_owned(),
-            internal_url: Some(server.uri()),
+            internal_url: Some(url),
             home_url: None,
             public_url: format!("https://{name}.example"),
             config: json!({}),
@@ -197,6 +202,21 @@ async fn streams(app: &Router, key: &str, kind: &str, id: &str) -> Vec<Value> {
     assert_eq!(status, StatusCode::OK);
     assert_addon_headers(&headers);
     body["streams"].as_array().unwrap().clone()
+}
+
+/// The stream list of `id` is `503` with `Retry-After: 5` and no body: some
+/// source gave no answer in time and none had anything.
+async fn assert_retry_later(app: &Router, key: &str, kind: &str, id: &str) {
+    let (status, headers, body) = request(
+        app,
+        Method::GET,
+        &format!("/addon/{key}/stream/{kind}/{id}.json"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body:?}");
+    assert_eq!(headers[header::RETRY_AFTER], "5");
+    assert_addon_headers(&headers);
+    assert!(body.is_empty(), "{body:?}");
 }
 
 fn assert_addon_headers(h: &HeaderMap) {
@@ -294,6 +314,8 @@ async fn private_source_of_account_is_not_queried() {
     assign(&pool, &s, p, "TOK-A", 0).await;
     let key = addon_key(&pool, p).await;
 
+    // The blocked source gives no answer: an empty list, no `503` (the
+    // blocked address stays blocked, a retry would not help).
     assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
     assert!(
         server.received_requests().await.unwrap().is_empty(),
@@ -606,6 +628,129 @@ async fn slow_source_does_not_block() {
     );
 }
 
+/// The only source is too slow and nothing else answers: `503` with
+/// `Retry-After` (not an empty list the app would take for "nothing"); once
+/// it answers in time, its streams.
+#[tokio::test]
+async fn slow_only_source_answers_retry_later() {
+    let Some((url, pool, app)) = setup("slow_only_source_answers_retry_later").await else {
+        return;
+    };
+    let (a, _) = common::create_user(&url).await;
+    let slow = MockServer::start().await;
+    mount_plex_index(&slow, "TOK-L", Duration::ZERO).await;
+    plex_api("/library/metadata/501", "TOK-L")
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(fixture("movie_detail.json"))
+                .set_delay(Duration::from_secs(10)),
+        )
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&slow)
+        .await;
+    mount_plex_detail(&slow, "TOK-L", fixture("movie_detail.json"), Duration::ZERO).await;
+    let source = plex_source(&pool, a, "langsam", &slow).await;
+    let p = profile(a, 1);
+    assign(&pool, &source, p, "TOK-L", 0).await;
+    let key = addon_key(&pool, p).await;
+    // Builds the index; every source answered, nobody has it: a real "nothing".
+    assert!(streams(&app, &key, "movie", "tt0000001").await.is_empty());
+
+    assert_retry_later(&app, &key, "movie", "tt0133093").await;
+    let list = streams(&app, &key, "movie", "tt0133093").await;
+    assert_eq!(list.len(), 2, "{list:?}");
+}
+
+/// A source that is offline (nothing listens on its port) answers with an
+/// error before its time limit: an empty list (`200`), never `503` (a retry
+/// would not help).
+#[tokio::test]
+async fn offline_source_answers_an_empty_list_quickly() {
+    let Some((url, pool, app)) = setup("offline_source_answers_an_empty_list_quickly").await else {
+        return;
+    };
+    let (a, _) = common::create_user(&url).await;
+    // A port nothing listens on any more.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let source = plex_source_at(&pool, a, "offline", format!("http://127.0.0.1:{port}")).await;
+    let p = profile(a, 1);
+    assign(&pool, &source, p, "TOK-O", 0).await;
+    let key = addon_key(&pool, p).await;
+    for _ in 0..2 {
+        let started = Instant::now();
+        assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
+        let elapsed = started.elapsed();
+        // Before the 3 s time limit (a refused connection takes about 2 s
+        // on Windows, none on Linux): an answer, not a cut-off.
+        assert!(elapsed < Duration::from_millis(2800), "{elapsed:?}");
+    }
+}
+
+/// An access sealed under another server secret cannot be opened: that
+/// stays so, so the empty list (`200`), no `503`.
+#[tokio::test]
+async fn unreadable_access_answers_an_empty_list() {
+    let Some((url, pool, app)) = setup("unreadable_access_answers_an_empty_list").await else {
+        return;
+    };
+    let (a, _) = common::create_user(&url).await;
+    let server = MockServer::start().await;
+    mount_plex(
+        &server,
+        "TOK-X",
+        fixture("movie_detail.json"),
+        Duration::ZERO,
+    )
+    .await;
+    let source = plex_source(&pool, a, "fremdschluessel", &server).await;
+    let p = profile(a, 1);
+    let owner = owner_of(&source);
+    let access = db::create_access(
+        &pool,
+        &[9u8; 32],
+        &owner,
+        source.id,
+        "Profil 1",
+        &AccessCredential::Plex {
+            token: "TOK-X".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    db::grant_access(&pool, &owner, access, p.user_id)
+        .await
+        .unwrap();
+    db::assign_profile(&pool, PUBLIC_URL, &owner, p, access)
+        .await
+        .unwrap();
+    let key = addon_key(&pool, p).await;
+    assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+/// The database cannot be read (for a moment): `503` with `Retry-After`,
+/// not an empty list. An invalid id still gets the empty list.
+#[tokio::test]
+async fn unreadable_database_answers_retry_later() {
+    let db = "postgres://nobody:nothing@127.0.0.1:9/none";
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(500))
+        .connect_lazy(db)
+        .unwrap();
+    let state = common::set_up(tivio::AppState::new(
+        common::config(db, "http://127.0.0.1:9"),
+        pool,
+    ));
+    let app = tivio::app(state, Router::new());
+    assert_retry_later(&app, "some-key", "movie", "tt0133093").await;
+    let (status, _, body) = get_json(&app, "/addon/some-key/stream/movie/nonsense.json").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"streams": []}));
+}
+
 /// Right after a start or a new assignment the index may still be building;
 /// the first request then waits for it instead of giving up after 3 s.
 #[tokio::test]
@@ -660,7 +805,8 @@ async fn failing_index_keeps_short_timeout() {
     assign(&pool, &source, p, "TOK", 0).await;
     let key = addon_key(&pool, p).await;
 
-    // first build fails at once
+    // First build fails at once; then the source is known to be down: an
+    // empty list each time, no `503` (a retry would not help).
     assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
     let started = Instant::now();
     assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
@@ -2056,8 +2202,27 @@ async fn tvdb_step_counts_into_the_source_limit() {
         assert!(streams(&app, &key, "movie", "tt0000001").await.is_empty());
         set_tvdb_key(&pool, &KEY, Some("tvdb-key")).await;
         let started = Instant::now();
-        let list = streams(&app, &key, "series", "tt0903747:2:5").await;
+        let (status, _, body) = request(
+            &app,
+            Method::GET,
+            &format!("/addon/{key}/stream/series/tt0903747:2:5.json"),
+        )
+        .await;
         let elapsed = started.elapsed();
+        // Too slow and nothing else: `503`, "try again".
+        let list = match status {
+            StatusCode::SERVICE_UNAVAILABLE => Vec::new(),
+            _ => serde_json::from_slice::<Value>(&body).unwrap()["streams"]
+                .as_array()
+                .unwrap()
+                .clone(),
+        };
+        let expected = if served == 0 {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(status, expected, "{case}");
         set_tvdb_key(&pool, &KEY, None).await;
         assert!(elapsed < Duration::from_millis(3300), "{case}: {elapsed:?}");
         assert!(
@@ -2160,7 +2325,8 @@ async fn library_does_not_wait_for_the_mediathek_mapping() {
         .unwrap();
     let key = addon_key(&pool, p).await;
     // Builds the index first, so only the by-id step and the detail count.
-    assert!(streams(&app, &key, "movie", "tt0000001").await.is_empty());
+    // (The Mediathek asks the slow TMDB: cut off, so "try again".)
+    assert_retry_later(&app, &key, "movie", "tt0000001").await;
     set_tvdb_key(&pool, &KEY, Some("tvdb-key")).await;
     let started = Instant::now();
     let list = streams(&app, &key, "series", "tt0903747:tvdb:3004").await;

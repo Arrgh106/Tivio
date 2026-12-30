@@ -85,8 +85,10 @@ pub const FAILURE_TTL: Duration = Duration::from_secs(120);
 pub const LAST_GOOD_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Entries kept in memory at most (per cache).
 const MAX_CACHED: usize = 2_000;
-/// Lookups going on past [`META_BUDGET`] in the background, at most (all
-/// series together); beyond that one past the budget ends there.
+/// Lookups of TVDB's lists going on past [`META_BUDGET`] in the background,
+/// at most (all series together; TMDB's lists,
+/// [`crate::series_meta_tmdb`], have their own four); beyond that one past
+/// the budget ends there.
 const MAX_CONTINUATIONS: usize = 4;
 /// A lookup going on in the background ends after this long at most.
 const CONTINUATION_LIMIT: Duration = Duration::from_secs(60);

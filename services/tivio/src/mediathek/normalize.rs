@@ -84,17 +84,49 @@ pub fn episode_name_candidates(name: &str) -> Vec<String> {
 /// as an episode name: the full title and, when it starts with `<head>: `
 /// naming the `topic` or one of the `series_keys` (`Tatort: X` under `Tatort
 /// aus Österreich`, `Die Rosenheim-Cops (24/30): X`), the rest; each with and
-/// without counters. Generic names are left out.
+/// without counters. A title ending in a promotional tail
+/// ([`PROMOTIONAL_TAILS`], `Tod im Tiny House - Neue Folgen (S26/E01)`) also
+/// gives the same keys of the title before it. Generic names are left out.
 pub fn entry_episode_candidates(title: &str, topic: &str, series_keys: &[String]) -> Vec<String> {
     let mut out = Vec::new();
-    push_candidate(&mut out, title);
-    if let Some((head, tail)) = title.split_once(':') {
-        let head = key(&strip_counters(head));
-        if !head.is_empty() && (head == key(topic) || series_keys.contains(&head)) {
-            push_candidate(&mut out, tail);
+    let without_tail = without_promotional_tail(title);
+    for title in std::iter::once(title).chain(without_tail.as_deref()) {
+        push_candidate(&mut out, title);
+        if let Some((head, tail)) = title.split_once(':') {
+            let head = key(&strip_counters(head));
+            if !head.is_empty() && (head == key(topic) || series_keys.contains(&head)) {
+                push_candidate(&mut out, tail);
+            }
         }
     }
     out
+}
+
+/// Tails a broadcaster appends to an episode's name after ` - ` to promote
+/// it (normalised, see [`key`]); only these exact phrases, any other ` - `
+/// tail may be part of the name (`Mord - Teil 2`).
+const PROMOTIONAL_TAILS: &[&str] = &[
+    "neue folge",
+    "neue folgen",
+    "staffelfinale",
+    "staffelauftakt",
+    "finale",
+    "doppelfolge",
+    "erstausstrahlung",
+    "zum ersten mal im tv",
+];
+
+/// `title` without a trailing ` - <promotional tail>` (or ` – `), counters
+/// and a cut marker after the tail allowed (`Tod im Tiny House - Neue Folgen
+/// (S26/E01) (Audiodeskription)` gives `Tod im Tiny House`); `None` without
+/// such a tail.
+fn without_promotional_tail(title: &str) -> Option<String> {
+    let (_, plain) = variant_of(title);
+    let spaced = plain.replace(" – ", " - ");
+    let (head, tail) = spaced.rsplit_once(" - ")?;
+    let head = head.trim();
+    let promotional = PROMOTIONAL_TAILS.contains(&key(&strip_counters(tail)).as_str());
+    (promotional && !key(head).is_empty()).then(|| head.to_owned())
 }
 
 /// Whether the film list `title` starts with `<head>: ` naming one of the

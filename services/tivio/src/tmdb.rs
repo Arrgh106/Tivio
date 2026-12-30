@@ -244,7 +244,9 @@ impl ScopedTmdb {
         let Some(api_key) = self.key.as_deref() else {
             return Ok(None);
         };
-        self.tmdb.imdb_to_tmdb(api_key, imdb, kind).await
+        self.tmdb
+            .imdb_to_tmdb(Lane::Interactive, api_key, imdb, kind)
+            .await
     }
 
     /// The logo of a series (`/3/tv/{id}/images`) in `lang` (ISO 639-1,
@@ -767,8 +769,10 @@ impl Tmdb {
         }
     }
 
-    async fn imdb_to_tmdb(
+    /// The TMDB id of IMDb id `imdb` (cached), asked in `lane`.
+    pub(crate) async fn imdb_to_tmdb(
         &self,
+        lane: Lane,
         key: &str,
         imdb: &str,
         kind: MediaKind,
@@ -777,7 +781,10 @@ impl Tmdb {
         if let Some(hit) = self.cache.lock().unwrap().get(&cache_key, Instant::now()) {
             return Ok(hit);
         }
-        let found = self.find(key, imdb, kind).await.map_err(|_| LookupFailed)?;
+        let found = self
+            .find(lane, key, imdb, kind)
+            .await
+            .map_err(|_| LookupFailed)?;
         let ttl = if found.is_some() {
             POSITIVE_TTL
         } else {
@@ -884,9 +891,20 @@ impl Tmdb {
     }
 
     /// `Ok(result)` when TMDB answered.
-    async fn find(&self, key: &str, imdb: &str, kind: MediaKind) -> Result<Option<u64>, Failure> {
+    async fn find(
+        &self,
+        lane: Lane,
+        key: &str,
+        imdb: &str,
+        kind: MediaKind,
+    ) -> Result<Option<u64>, Failure> {
         let body: FindResponse = self
-            .get_json(&["3", "find", imdb], &[("external_source", "imdb_id")], key)
+            .get_json_in(
+                lane,
+                &["3", "find", imdb],
+                &[("external_source", "imdb_id")],
+                key,
+            )
             .await?
             .unwrap_or_default();
         let results = match kind {

@@ -641,6 +641,8 @@ async fn no_entries_when_a_source_fails() {
     assign(&pool, &source, p, "TOK").await;
     set_right(&pool, p, true).await;
     let key = addon_key(&pool, p).await;
+    // No request entries; a source that fails is no reason for `503` (a
+    // retry would not help): the empty list.
     assert_eq!(
         streams(&app, &key, "movie", UNKNOWN).await,
         Vec::<Value>::new()

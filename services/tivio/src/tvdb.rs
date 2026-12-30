@@ -880,6 +880,7 @@ where
         // The task ended without a result (runtime shutting down).
         Ok(Err(_)) => Err(TvdbError::Unexpected),
         Err(_) => {
+            crate::addon::note_cut_off();
             tracing::debug!("TVDB-Abfrage läuft über das Zeitlimit hinaus im Hintergrund weiter");
             Err(TvdbError::Unreachable)
         }

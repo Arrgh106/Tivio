@@ -67,7 +67,10 @@ impl StreamProvider for Mediathek {
         };
         let found = tokio::time::timeout(LOOKUP_BUDGET, find)
             .await
-            .unwrap_or(Err("Zeitlimit"));
+            .unwrap_or_else(|_| {
+                crate::addon::note_cut_off();
+                Err("Zeitlimit")
+            });
         match found {
             Ok(entries) => Ok(candidates(&entries)),
             Err(reason) => {

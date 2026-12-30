@@ -1,7 +1,10 @@
 //! Stremio add-on endpoints (spec 7.5), called by the Nuvio apps:
 //!
 //! - `GET /addon/{key}/manifest.json`
-//! - `GET /addon/{key}/stream/{type}/{id}.json`
+//! - `GET /addon/{key}/stream/{type}/{id}.json`; `503` with `Retry-After`
+//!   when the list would be empty while some lookup or source was cut off
+//!   by its time limit (it goes on in the background) or the database could
+//!   not be read; a source that is down or misconfigured is no reason
 //! - `GET /addon/{key}/meta/movie/{id}.json` (TMDB's details, see
 //!   [`crate::movie_meta`]) and `GET /addon/{key}/meta/series/{id}.json`
 //!   (TVDB's episode list in the library's order, see
@@ -481,7 +484,7 @@ async fn stream(
     Path((key, kind, id)): Path<(String, String, String)>,
     connect: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
-) -> Json<Value> {
+) -> Response {
     let peer = connect.map(|Extension(ConnectInfo(peer))| peer);
     let page = id.strip_suffix(".json").and_then(|id| {
         let wanted = match crate::series_meta_tmdb::parse_video_id(id) {
@@ -490,13 +493,52 @@ async fn stream(
         };
         Some((format!("{kind}/{id}"), wanted))
     });
-    let streams = match page {
-        Some((title, wanted)) => {
-            streams_for_key(&state, &key, &title, wanted, (&headers, peer)).await
-        }
-        None => Vec::new(),
+    let Some((title, wanted)) = page else {
+        return Json(json!({ "streams": [] })).into_response();
     };
-    Json(json!({ "streams": streams }))
+    // Some lookup ran past its time limit (or the database could not be
+    // read): an empty list then means "not known yet", not "nothing".
+    let (streams, cut_off) = CUT_OFF
+        .scope(std::cell::Cell::new(false), async {
+            let streams = streams_for_key(&state, &key, &title, wanted, (&headers, peer)).await;
+            (streams, CUT_OFF.with(std::cell::Cell::get))
+        })
+        .await;
+    if streams.is_empty() && cut_off {
+        tracing::info!(media = %title, "Add-on: keine Streams, Antwort unvollständig, 503");
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(
+                header::RETRY_AFTER,
+                HeaderValue::from_static(STREAM_RETRY_AFTER),
+            )],
+        )
+            .into_response();
+    }
+    Json(json!({ "streams": streams })).into_response()
+}
+
+/// `Retry-After` (seconds) of a stream list that came out empty because some
+/// lookup or source was cut off by its time limit (or the database could not
+/// be read). Lookups at TVDB, TMDB (the `tmdb:` lists) and the Mediathek's
+/// facts go on in the background, so the next request often has them; a
+/// source that was too slow and the database are simply asked again. As
+/// [`META_RETRY_AFTER`].
+const STREAM_RETRY_AFTER: &str = META_RETRY_AFTER;
+
+tokio::task_local! {
+    /// Set while a stream list is built ([`stream`]): `true` once some step
+    /// was cut off by its time limit or the database could not be read
+    /// ([`note_cut_off`]). Never for a source that is down or misconfigured
+    /// (a retry would not help).
+    static CUT_OFF: std::cell::Cell<bool>;
+}
+
+/// Notes that the stream list being built is incomplete for now: a lookup
+/// ran past its time limit, or the database could not be read. Does nothing
+/// outside a stream request (meta, availability checks, background work).
+pub(crate) fn note_cut_off() {
+    let _ = CUT_OFF.try_with(|c| c.set(true));
 }
 
 /// The device behind an add-on request from `peer` (through
@@ -607,6 +649,8 @@ async fn streams_for_key(
         Ok(Some(p)) => p,
         Ok(None) => return Vec::new(),
         Err(_) => {
+            // The database may be back by the next request.
+            note_cut_off();
             tracing::warn!(error = "database", "Add-on: Schlüssel nicht prüfbar");
             return Vec::new();
         }
@@ -630,8 +674,20 @@ async fn streams_for_key(
     let keep = |a: &Assignment| libraries || counts_by_tmdb(a);
     let mut search = match search_sources_in(state, profile, media, episodes, keep).await {
         Ok(search) => search,
-        Err(_) => {
+        // The database may be back by the next request.
+        Err(crate::db::Error::Db(_)) => {
+            note_cut_off();
             tracing::warn!(error = "database", "Add-on: Quellen nicht ladbar");
+            return Vec::new();
+        }
+        // An access that cannot be opened (another server secret) stays so:
+        // the empty list, no `503`.
+        Err(crate::db::Error::Crypto(_)) => {
+            tracing::warn!(error = "credential", "Add-on: Quellen nicht ladbar");
+            return Vec::new();
+        }
+        Err(_) => {
+            tracing::warn!(error = "other", "Add-on: Quellen nicht ladbar");
             return Vec::new();
         }
     };
@@ -1061,8 +1117,10 @@ async fn with_tvdb_ids(
         ),
     )
     .await
-    .ok()
-    .flatten();
+    .unwrap_or_else(|_| {
+        note_cut_off();
+        None
+    });
     let Some(found) = found else {
         return media.clone();
     };
@@ -1228,6 +1286,7 @@ async fn resolve_by_id(
     let resolved = tokio::time::timeout_at(deadline.into(), steps)
         .await
         .unwrap_or_else(|_| {
+            note_cut_off();
             tracing::debug!("Folgen-Kennung: Auflösung zu langsam");
             ByIdLookup::unresolved(media)
         });
@@ -1419,6 +1478,7 @@ async fn with_tmdb_mapping(
     match tokio::time::timeout_at(input.until.into(), steps).await {
         Ok(out) => Arc::new(out),
         Err(_) => {
+            note_cut_off();
             tracing::debug!("Folgen-Kennung: TMDB-Zuordnung zu langsam");
             resolved
         }
@@ -1645,7 +1705,8 @@ async fn lookup(
             return SourceAnswer::Failed;
         }
     };
-    let limit = match provider.warmth() {
+    let warmth = provider.warmth();
+    let limit = match warmth {
         Warmth::Cold => COLD_SOURCE_TIMEOUT,
         Warmth::Ready | Warmth::Failing => SOURCE_TIMEOUT,
     };
@@ -1671,10 +1732,16 @@ async fn lookup(
         // "nothing found", never "no answer" (that would hide the request
         // entries and another source's hit).
         Err(_) if a.source.kind == SourceType::Mediathek => {
+            note_cut_off();
             tracing::debug!(%source_id, "Add-on: Mediathek zu langsam, nichts gefunden");
             SourceAnswer::Streams(Vec::new())
         }
         Err(_) => {
+            // Too slow may answer next time; a source known to be down
+            // ([`Warmth::Failing`]) will not.
+            if warmth != Warmth::Failing {
+                note_cut_off();
+            }
             tracing::warn!(%source_id, error = "timeout", "Add-on: Quelle übersprungen");
             SourceAnswer::Failed
         }

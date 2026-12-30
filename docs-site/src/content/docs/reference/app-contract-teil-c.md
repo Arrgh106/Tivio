@@ -211,6 +211,28 @@ There are two kinds of series answers. The app tells them apart by
 - On 404 the app uses its next `meta` add-on, if it still has one; with
   `only_tivio` it has none and shows a plain “no details” state.
 
+### Stream failures
+
+- **200** with the list: some source has the title, or there are request
+  entries; also when another source failed or was too slow.
+- **200** `{"streams": []}`: no source has the title (and there are no
+  request entries). A source that is down or misconfigured (known as
+  failing) answers an empty list, since asking again would not help; a
+  source that stops answering in time gives 503 (below).
+- **503 Service Unavailable** with `Retry-After: <seconds>` (currently 5)
+  and an empty body: the list would be empty **and** a lookup was cut off
+  because it took too long (a source, TVDB, TMDB or the Mediathek
+  matching, typically right after a server restart), or the server's
+  database was briefly unavailable. Lookups at TVDB, TMDB and for the
+  Mediathek that were cut off go on in the background; a source that was
+  too slow and the database are simply asked again next time. So a request
+  after `Retry-After` often gets the streams, but not always.
+- On 503 the app shows a loading state, waits `Retry-After` seconds and asks
+  the same `stream` once more. If that fails again, it goes on as with an
+  empty list (“no streams”); it does not remember the 503 as “no streams”.
+- Other Stremio clients show an add-on error on 503 instead of an empty
+  list; the same trade-off as for `meta`.
+
 ## Catalog
 
 `GET /addon/{key}/catalog/{type}/{id}.json` and
@@ -504,7 +526,10 @@ and an empty body.
 | `meta` series with TVDB list | TVDB access removed | last TVDB list (7 days), else TMDB's list |
 | `subtitles` | anything | 200 `{"subtitles": []}`, or the last good list |
 | any of the three | bucket empty | 429 + `Retry-After` |
-| `stream` | anything | 200 `{"streams": []}` (as before) |
+| `stream` | every source answered, none has it | 200 `{"streams": []}` |
+| `stream` | list empty, a lookup cut off for taking too long, or database briefly unavailable | 503 + `Retry-After` |
+| `stream` | a source down or misconfigured (known as failing), nothing else found | 200 `{"streams": []}` |
+| `stream` | unknown key, invalid id | 200 `{"streams": []}` |
 
 Caches live in the server's memory: after a restart the first requests
 build the lists again (the first page of a row takes a few seconds), and
@@ -574,3 +599,5 @@ points; the operator decided so:
 7. With `only_tivio`, hide the add-on management; always hide
    “use the add-ons of profile 1”.
 8. Honour 429 and `Retry-After`; never treat an empty catalog as an error.
+   On a `stream` 503, wait `Retry-After` and ask once more before showing
+   “no streams”.
