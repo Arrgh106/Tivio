@@ -3,7 +3,8 @@
 //! - `GET /addon/{key}/manifest.json`
 //! - `GET /addon/{key}/stream/{type}/{id}.json`; `503` with `Retry-After`
 //!   when the list would be empty while some lookup or source was cut off
-//!   by its time limit or failed (it goes on in the background)
+//!   by its time limit (it goes on in the background) or the database could
+//!   not be read; a source that is down or misconfigured is no reason
 //! - `GET /addon/{key}/meta/movie/{id}.json` (TMDB's details, see
 //!   [`crate::movie_meta`]) and `GET /addon/{key}/meta/series/{id}.json`
 //!   (TVDB's episode list in the library's order, see
@@ -495,8 +496,8 @@ async fn stream(
     let Some((title, wanted)) = page else {
         return Json(json!({ "streams": [] })).into_response();
     };
-    // Some lookup ran past its time limit (or a source gave no answer):
-    // an empty list then means "not known yet", not "nothing".
+    // Some lookup ran past its time limit (or the database could not be
+    // read): an empty list then means "not known yet", not "nothing".
     let (streams, cut_off) = CUT_OFF
         .scope(std::cell::Cell::new(false), async {
             let streams = streams_for_key(&state, &key, &title, wanted, (&headers, peer)).await;
@@ -518,21 +519,22 @@ async fn stream(
 }
 
 /// `Retry-After` (seconds) of a stream list that came out empty because some
-/// lookup or source was cut off by its time limit (or failed): what was cut
-/// off goes on in the background, the next request usually has it. As
-/// [`META_RETRY_AFTER`].
+/// lookup or source was cut off by its time limit (or the database could not
+/// be read): what was cut off goes on in the background, the next request
+/// usually has it. As [`META_RETRY_AFTER`].
 const STREAM_RETRY_AFTER: &str = META_RETRY_AFTER;
 
 tokio::task_local! {
     /// Set while a stream list is built ([`stream`]): `true` once some step
-    /// was cut off by its time limit or a source gave no answer
-    /// ([`note_cut_off`]).
+    /// was cut off by its time limit or the database could not be read
+    /// ([`note_cut_off`]). Never for a source that is down or misconfigured
+    /// (a retry would not help).
     static CUT_OFF: std::cell::Cell<bool>;
 }
 
-/// Notes that the stream list being built is incomplete: a lookup ran past
-/// its time limit, or a source gave no answer. Does nothing outside a
-/// stream request (meta, availability checks, background work).
+/// Notes that the stream list being built is incomplete for now: a lookup
+/// ran past its time limit, or the database could not be read. Does nothing
+/// outside a stream request (meta, availability checks, background work).
 pub(crate) fn note_cut_off() {
     let _ = CUT_OFF.try_with(|c| c.set(true));
 }
@@ -645,6 +647,8 @@ async fn streams_for_key(
         Ok(Some(p)) => p,
         Ok(None) => return Vec::new(),
         Err(_) => {
+            // The database may be back by the next request.
+            note_cut_off();
             tracing::warn!(error = "database", "Add-on: Schlüssel nicht prüfbar");
             return Vec::new();
         }
@@ -669,6 +673,7 @@ async fn streams_for_key(
     let mut search = match search_sources_in(state, profile, media, episodes, keep).await {
         Ok(search) => search,
         Err(_) => {
+            note_cut_off();
             tracing::warn!(error = "database", "Add-on: Quellen nicht ladbar");
             return Vec::new();
         }
@@ -689,9 +694,6 @@ async fn streams_for_key(
     search
         .drop_blocked(state, device_address(state, headers, peer))
         .await;
-    if !search.all_answered {
-        note_cut_off();
-    }
     let nothing_found = search.all_answered && !search.found();
     // Assignments come in profile order; within a source, best quality first.
     let mut streams: Vec<Value> = search
@@ -1690,7 +1692,8 @@ async fn lookup(
             return SourceAnswer::Failed;
         }
     };
-    let limit = match provider.warmth() {
+    let warmth = provider.warmth();
+    let limit = match warmth {
         Warmth::Cold => COLD_SOURCE_TIMEOUT,
         Warmth::Ready | Warmth::Failing => SOURCE_TIMEOUT,
     };
@@ -1721,6 +1724,11 @@ async fn lookup(
             SourceAnswer::Streams(Vec::new())
         }
         Err(_) => {
+            // Too slow may answer next time; a source known to be down
+            // ([`Warmth::Failing`]) will not.
+            if warmth != Warmth::Failing {
+                note_cut_off();
+            }
             tracing::warn!(%source_id, error = "timeout", "Add-on: Quelle übersprungen");
             SourceAnswer::Failed
         }

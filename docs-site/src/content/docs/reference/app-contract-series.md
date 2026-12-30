@@ -162,11 +162,14 @@ the order or the sender.
   shown as DVD S10E21, has only “Request episode 21” and requests S0E7 from
   Sonarr. For episodes that exist only in DVD or absolute order there are
   none.
-- An empty list while a lookup was cut off (TVDB or a source too slow, for
-  example right after a server restart) is **503** with
+- An empty list while a lookup was cut off because it took too long (TVDB,
+  TMDB or a source too slow, for example right after a server restart), or
+  while the server's database was briefly unavailable, is **503** with
   `Retry-After: <seconds>` (currently 5) and an empty body, not
   `{"streams": []}`: show a loading state, wait `Retry-After` seconds and ask
-  once more; only if that fails again show “no streams”. See
+  once more; only if that fails again show “no streams”. A source that is
+  down or misconfigured gives an empty list as before. Other Stremio
+  clients show an add-on error on 503 (as for `meta`). See
   [Stream failures](/Tivio/reference/app-contract-teil-c/#stream-failures).
 - **Old:** `tt…:S:E` stays as before and always means the aired order. It is
   not reinterpreted.

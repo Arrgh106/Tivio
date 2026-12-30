@@ -215,17 +215,20 @@ There are two kinds of series answers. The app tells them apart by
 
 - **200** with the list: some source has the title, or there are request
   entries; also when another source failed or was too slow.
-- **200** `{"streams": []}`: every source answered in time and none has the
-  title (and there are no request entries). That is a real “nothing”.
+- **200** `{"streams": []}`: no source has the title (and there are no
+  request entries). This includes a source that is down or misconfigured:
+  it gives an empty list as before, since asking again would not help.
 - **503 Service Unavailable** with `Retry-After: <seconds>` (currently 5)
-  and an empty body: the list would be empty **and** some step was cut off
-  or failed (a source gave no answer in time, or TVDB/TMDB was too slow to
-  match the episode, typically right after a server restart). The lookup
-  goes on in the background, so a request after `Retry-After` usually gets
-  the streams.
+  and an empty body: the list would be empty **and** a lookup was cut off
+  because it took too long (a source, TVDB, TMDB or the Mediathek
+  matching, typically right after a server restart), or the server's
+  database was briefly unavailable. The lookup goes on in the background, so
+  a request after `Retry-After` usually gets the streams.
 - On 503 the app shows a loading state, waits `Retry-After` seconds and asks
   the same `stream` once more. If that fails again, it goes on as with an
   empty list (“no streams”); it does not remember the 503 as “no streams”.
+- Other Stremio clients show an add-on error on 503 instead of an empty
+  list; the same trade-off as for `meta`.
 
 ## Catalog
 
@@ -521,7 +524,8 @@ and an empty body.
 | `subtitles` | anything | 200 `{"subtitles": []}`, or the last good list |
 | any of the three | bucket empty | 429 + `Retry-After` |
 | `stream` | every source answered, none has it | 200 `{"streams": []}` |
-| `stream` | list empty, a source or lookup failed or too slow | 503 + `Retry-After` |
+| `stream` | list empty, a lookup cut off for taking too long, or database briefly unavailable | 503 + `Retry-After` |
+| `stream` | a source down or misconfigured, nothing else found | 200 `{"streams": []}` |
 | `stream` | unknown key, invalid id | 200 `{"streams": []}` |
 
 Caches live in the server's memory: after a restart the first requests

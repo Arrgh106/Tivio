@@ -309,8 +309,9 @@ async fn private_source_of_account_is_not_queried() {
     assign(&pool, &s, p, "TOK-A", 0).await;
     let key = addon_key(&pool, p).await;
 
-    // The blocked source gives no answer: "try again", never its streams.
-    assert_retry_later(&app, &key, "movie", "tt0133093").await;
+    // The blocked source gives no answer: an empty list, no `503` (the
+    // blocked address stays blocked, a retry would not help).
+    assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
     assert!(
         server.received_requests().await.unwrap().is_empty(),
         "a blocked source reached the server"
@@ -656,6 +657,49 @@ async fn slow_only_source_answers_retry_later() {
     assert_eq!(list.len(), 2, "{list:?}");
 }
 
+/// A source that is offline (nothing listens) answers at once with an
+/// error: an empty list (`200`), quickly, never `503` (a retry would not
+/// help).
+#[tokio::test]
+async fn offline_source_answers_an_empty_list_quickly() {
+    let Some((url, pool, app)) = setup("offline_source_answers_an_empty_list_quickly").await else {
+        return;
+    };
+    let (a, _) = common::create_user(&url).await;
+    let gone = MockServer::start().await;
+    let source = plex_source(&pool, a, "offline", &gone).await;
+    drop(gone);
+    let p = profile(a, 1);
+    assign(&pool, &source, p, "TOK-O", 0).await;
+    let key = addon_key(&pool, p).await;
+    for _ in 0..2 {
+        let started = Instant::now();
+        assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_millis(1500), "{elapsed:?}");
+    }
+}
+
+/// The database cannot be read (for a moment): `503` with `Retry-After`,
+/// not an empty list. An invalid id still gets the empty list.
+#[tokio::test]
+async fn unreadable_database_answers_retry_later() {
+    let db = "postgres://nobody:nothing@127.0.0.1:9/none";
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(500))
+        .connect_lazy(db)
+        .unwrap();
+    let state = common::set_up(tivio::AppState::new(
+        common::config(db, "http://127.0.0.1:9"),
+        pool,
+    ));
+    let app = tivio::app(state, Router::new());
+    assert_retry_later(&app, "some-key", "movie", "tt0133093").await;
+    let (status, _, body) = get_json(&app, "/addon/some-key/stream/movie/nonsense.json").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"streams": []}));
+}
+
 /// Right after a start or a new assignment the index may still be building;
 /// the first request then waits for it instead of giving up after 3 s.
 #[tokio::test]
@@ -710,10 +754,11 @@ async fn failing_index_keeps_short_timeout() {
     assign(&pool, &source, p, "TOK", 0).await;
     let key = addon_key(&pool, p).await;
 
-    // first build fails at once: no answer, so "try again" (not "nothing")
-    assert_retry_later(&app, &key, "movie", "tt0133093").await;
+    // First build fails at once; then the source is known to be down: an
+    // empty list each time, no `503` (a retry would not help).
+    assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
     let started = Instant::now();
-    assert_retry_later(&app, &key, "movie", "tt0133093").await;
+    assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
     let elapsed = started.elapsed();
     assert!(elapsed >= Duration::from_millis(2900), "{elapsed:?}");
     assert!(elapsed < Duration::from_millis(3600), "{elapsed:?}");

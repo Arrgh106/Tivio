@@ -225,19 +225,23 @@ Es gibt zwei Arten von Serienantworten. Die App unterscheidet sie an
 - **200** mit der Liste: Eine Quelle hat den Titel, oder es gibt
   Anfrage-Einträge; auch wenn eine andere Quelle ausgefallen oder zu langsam
   war.
-- **200** `{"streams": []}`: Alle Quellen haben rechtzeitig geantwortet und
-  keine hat den Titel (und es gibt keine Anfrage-Einträge). Das ist ein
-  echtes „nichts“.
+- **200** `{"streams": []}`: Keine Quelle hat den Titel (und es gibt keine
+  Anfrage-Einträge). Dazu gehört auch eine Quelle, die ausgefallen oder
+  falsch eingerichtet ist: Sie ergibt wie bisher eine leere Liste, denn
+  erneutes Fragen hilft da nicht.
 - **503 Service Unavailable** mit `Retry-After: <Sekunden>` (derzeit 5) und
-  leerem Inhalt: Die Liste wäre leer **und** ein Schritt wurde abgebrochen
-  oder ist gescheitert (eine Quelle hat nicht rechtzeitig geantwortet, oder
-  TVDB/TMDB war für die Zuordnung der Folge zu langsam, typisch direkt nach
-  einem Neustart des Servers). Die Suche läuft im Hintergrund weiter; eine
-  Anfrage nach `Retry-After` bekommt meist die Streams.
+  leerem Inhalt: Die Liste wäre leer **und** eine Abfrage wurde abgebrochen,
+  weil sie zu lange dauerte (eine Quelle, TVDB, TMDB oder die Zuordnung der
+  Mediathek, typisch direkt nach einem Neustart des Servers), oder die
+  Datenbank des Servers war kurz nicht erreichbar. Die Suche läuft im
+  Hintergrund weiter; eine Anfrage nach `Retry-After` bekommt meist die
+  Streams.
 - Bei 503 zeigt die App einen Ladezustand, wartet `Retry-After` Sekunden und
   fragt denselben `stream` noch einmal. Erst wenn das wieder scheitert, geht
   sie vor wie bei einer leeren Liste („keine Streams“); sie merkt sich die
   503 nicht als „keine Streams“.
+- Andere Stremio-Clients zeigen bei 503 statt einer leeren Liste einen
+  Add-on-Fehler; dieselbe Abwägung wie bei `meta`.
 
 ## Katalog
 
@@ -547,7 +551,8 @@ leerem Inhalt.
 | `subtitles` | alles | 200 `{"subtitles": []}` oder die letzte gute Liste |
 | alle drei | Eimer leer | 429 + `Retry-After` |
 | `stream` | alle Quellen haben geantwortet, keine hat ihn | 200 `{"streams": []}` |
-| `stream` | Liste leer, eine Quelle oder Abfrage gescheitert oder zu langsam | 503 + `Retry-After` |
+| `stream` | Liste leer, eine Abfrage wegen Zeitüberschreitung abgebrochen oder Datenbank kurz nicht erreichbar | 503 + `Retry-After` |
+| `stream` | eine Quelle ausgefallen oder falsch eingerichtet, sonst nichts gefunden | 200 `{"streams": []}` |
 | `stream` | unbekannter Schlüssel, ungültige ID | 200 `{"streams": []}` |
 
 Die Zwischenspeicher liegen im Arbeitsspeicher des Servers: Nach einem
