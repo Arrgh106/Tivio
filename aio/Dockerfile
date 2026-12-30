@@ -137,8 +137,11 @@ RUN set -eu; \
     mkdir -p /tmp/dbip /out; cd /tmp/dbip; \
     curl -fsSLo dbip.mmdb.gz "https://download.db-ip.com/free/dbip-country-lite-${DBIP_COUNTRY_LITE}.mmdb.gz"; \
     echo "${DBIP_COUNTRY_LITE_SHA256}  dbip.mmdb.gz" | sha256sum -c -; \
-    gzip -dc dbip.mmdb.gz > /out/dbip-country-lite.mmdb; \
-    [ -s /out/dbip-country-lite.mmdb ]
+    gzip -dc dbip.mmdb.gz > dbip-country-lite.mmdb; \
+    [ -s dbip-country-lite.mmdb ]; \
+    # The tree to copy, with the modes of the final image. \
+    install -d -m 0755 /out/share /out/share/tivio; \
+    install -m 0644 dbip-country-lite.mmdb /out/share/tivio/dbip-country-lite.mmdb
 
 # --- All-in-One image ---------------------------------------------------------
 
@@ -198,7 +201,9 @@ COPY --from=caddy /out/image.env /usr/local/lib/tivio-aio/image-env/caddy.env
 # Tivio.
 COPY --from=tivio /tivio /opt/tivio/bin/tivio
 # Read by the tivio service (TIVIO_GEO_DB); world-readable, owned by root.
-COPY --from=dbip --chown=0:0 --chmod=0644 /out/dbip-country-lite.mmdb /usr/share/tivio/dbip-country-lite.mmdb
+# No --chmod here: it would also apply to the directory COPY creates
+# (/usr/share/tivio without execute bits); the modes come from the dbip stage.
+COPY --from=dbip --chown=0:0 /out/share/ /usr/share/
 COPY --from=tivio-glibc /out/glibc /opt/tivio/glibc
 
 # The database initialisation (the same files and names as
