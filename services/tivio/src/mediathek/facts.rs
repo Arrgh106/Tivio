@@ -7,7 +7,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use super::normalize::key;
+use super::normalize::{episode_name_candidates, key};
 use crate::series_meta::tvdb_language;
 use crate::series_order::Order;
 use crate::tmdb::{Details, MediaKind, ScopedTmdb, SeasonEpisode, TtlCache};
@@ -67,6 +67,13 @@ pub struct EpisodeFacts {
     pub first_aired: Vec<jiff::civil::Date>,
     /// and its `(season, episode)` numbers (TMDB's, TVDB's aired order).
     pub numbers: Vec<(u32, u32)>,
+    /// The [`episode_name_candidates`] of the episode's TVDB names that no
+    /// other episode in TVDB's full episode list of the series shares (in
+    /// that language's list): what lets the runtime confirm a rerun that
+    /// carries no year (see [`super::matcher::match_episode`]). A name one of
+    /// whose candidates another episode has is left out whole. Empty when
+    /// TVDB was not asked or did not find the episode.
+    pub unique_names: Vec<String>,
 }
 
 type Cached<K, V> = Mutex<Option<TtlCache<K, Option<V>>>>;
@@ -212,6 +219,7 @@ fn merge(out: &mut EpisodeFacts, more: EpisodeFacts) {
     push_new(&mut out.runtime_min, more.runtime_min);
     push_new(&mut out.first_aired, more.first_aired);
     push_new(&mut out.numbers, more.numbers);
+    push_new(&mut out.unique_names, more.unique_names);
 }
 
 /// Adds each of `items` unless it is there.
@@ -280,6 +288,7 @@ async fn tvdb_part(
         langs.insert(0, own);
     }
     langs.dedup();
+    let (mut unique, mut shared) = (Vec::new(), Vec::new());
     for lang in langs {
         let deadline = Instant::now() + TVDB_WAIT;
         let Ok(list) = tvdb
@@ -289,16 +298,28 @@ async fn tvdb_part(
             continue;
         };
         let found = match (req.tvdb_episode, req.tvdb_aired_numbers) {
-            (Some(id), _) => list.into_iter().find(|e| e.id == id),
-            (None, Some((s, n))) => list.into_iter().find(|e| e.season == s && e.number == n),
+            (Some(id), _) => list.iter().find(|e| e.id == id),
+            (None, Some((s, n))) => list.iter().find(|e| e.season == s && e.number == n),
             (None, None) => None,
         };
         if let Some(e) = found {
             push_year(&mut out.years, e.aired.as_deref());
             push_confirmations(out, e.runtime, e.aired.as_deref(), (e.season, e.number));
-            push_title(&mut out.episode_titles, e.name);
+            push_title(&mut out.episode_titles, e.name.clone());
+            match unique_name(&list, e) {
+                Some(candidates) => push_new(&mut unique, candidates),
+                None => {
+                    if let Some(name) = &e.name {
+                        shared.extend(episode_name_candidates(name));
+                    }
+                }
+            }
         }
     }
+    // A candidate shared in one language's list is shared, whatever another
+    // list says.
+    unique.retain(|c| !shared.contains(c));
+    out.unique_names = unique;
     let own = tvdb_language(&req.lang).unwrap_or("eng");
     for lang in [own, "eng"] {
         let deadline = Instant::now() + TVDB_WAIT;
@@ -306,4 +327,25 @@ async fn tvdb_part(
             push_title(&mut out.series_titles, Some(info.name));
         }
     }
+}
+
+/// The [`episode_name_candidates`] of `episode`'s name when no other episode
+/// of `list` (the series' full list in one language) has one of them; `None`
+/// when one has, or the episode has no name. Episodes without a name in the
+/// language are taken as different.
+fn unique_name(
+    list: &[crate::tvdb::Episode],
+    episode: &crate::tvdb::Episode,
+) -> Option<Vec<String>> {
+    let candidates = episode_name_candidates(episode.name.as_deref()?);
+    let taken = list
+        .iter()
+        .filter(|other| other.id != episode.id)
+        .filter_map(|other| other.name.as_deref())
+        .any(|name| {
+            episode_name_candidates(name)
+                .iter()
+                .any(|c| candidates.contains(c))
+        });
+    (!candidates.is_empty() && !taken).then_some(candidates)
 }

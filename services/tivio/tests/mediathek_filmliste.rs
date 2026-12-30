@@ -476,9 +476,28 @@ fn counter_numbers_need_season_and_episode() {
     assert_eq!(n("X (3/8)", "Serie - STAFFEL 12"), Some((12, 3)));
     assert_eq!(n("X (24/30)", "Die Rosenheim-Cops"), None);
     assert_eq!(n("X", "Die Rosenheim-Cops Staffel 4"), None);
-    assert_eq!(n("X (S04/E24)", "Serie Staffel 4"), None);
     assert_eq!(n("X (2026)", "Serie Staffel 4"), None);
     assert_eq!(n("X (1/2)", "Meisterstaffel 4"), None);
+}
+
+#[test]
+fn counter_numbers_read_season_and_episode_from_the_title() {
+    use normalize::counter_numbers as n;
+    // ZDF: `(S<s>/E<e>)` in the title, the topic is the bare series.
+    assert_eq!(
+        n("Das Rätsel um Frau Well (S26/E13)", "Die Rosenheim-Cops"),
+        Some((26, 13))
+    );
+    assert_eq!(n("X (S04/E24)", "Serie Staffel 4"), Some((4, 24)));
+    assert_eq!(n("X (s4 / e7)", "Serie"), Some((4, 7)));
+    // `S<s>E<e>` as a word, as `strip_counters` knows it.
+    assert_eq!(n("X - S04E24", "Serie"), Some((4, 24)));
+    assert_eq!(n("S26E13: X", "Serie"), Some((26, 13)));
+    // A topic that names another season contradicts: nothing.
+    assert_eq!(n("X (S04/E24)", "Serie Staffel 5"), None);
+    // No counters.
+    assert_eq!(n("Sesame (Extra)", "Serie"), None);
+    assert_eq!(n("Seen", "Serie"), None);
 }
 
 fn variant_under(topic: &str, title: &str) -> Variant {

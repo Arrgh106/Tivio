@@ -168,15 +168,15 @@ pub fn match_episode_explained(
             let strict = series.contains(&e.key_topic)
                 && !is_generic_episode(&e.key_episode)
                 && episodes.contains(&e.key_episode);
-            let shared = if strict {
+            let (shared, by_unique_name) = if strict {
                 let mut shared = shared_names(&candidates, names.iter());
                 if !shared.contains(&e.key_episode) {
                     shared.push(e.key_episode.clone());
                 }
-                shared
+                (shared, false)
             } else {
                 match relaxed(&e, &title, &candidates, &names, f, &series) {
-                    Some(shared) => shared,
+                    Some(found) => found,
                     None => continue,
                 }
             };
@@ -186,6 +186,7 @@ pub fn match_episode_explained(
                 shared,
                 strict,
                 part,
+                by_unique_name,
             });
         }
     }
@@ -210,7 +211,35 @@ pub fn match_episode_explained(
     if parts.len() > 1 {
         return nothing("mehrdeutig");
     }
+    if hits.iter().any(|h| h.by_unique_name)
+        && !alone_with_name(idx, &series, &episodes, &names, &hits)
+    {
+        return nothing("mehrdeutig");
+    }
     (finish(hits.into_iter().map(|h| h.entry).collect()), None)
+}
+
+/// Whether every entry under the series' topics that has a name of the
+/// episode (any year, cut or counter) is one of `hits`: a name unique in the
+/// series only confirms by runtime when no other entry carries it (another
+/// programme, a production of another year, the other part).
+fn alone_with_name(
+    idx: &MediathekIndex,
+    series: &[String],
+    episodes: &[String],
+    names: &[Name],
+    hits: &[Hit],
+) -> bool {
+    let urls: HashSet<&str> = hits.iter().map(|h| h.entry.url.as_str()).collect();
+    series.iter().all(|s| {
+        idx.by_series(s).all(|(e, _)| {
+            let title = strip_suffixes(&e.title);
+            let candidates = entry_episode_candidates(&title, &e.topic, series);
+            let named = episodes.contains(&e.key_episode)
+                || !shared_names(&candidates, names.iter()).is_empty();
+            !named || urls.contains(e.url.as_str())
+        })
+    })
 }
 
 /// Why no entry passed: the index has none under the series' topics, none of
@@ -251,6 +280,9 @@ const EPISODE_RUNTIME_VETO: f64 = 0.35;
 /// How many days after the episode's first airing a broadcast still confirms
 /// it (the film list keeps recent broadcasts).
 const AIRED_WINDOW_DAYS: i64 = 14;
+/// How many days before the episode's first airing a release still confirms
+/// it (ZDF and ARD put episodes online weeks before they air).
+const PRE_RELEASE_DAYS: i64 = 30;
 /// Up to this many parts (`(2/2)`, `(3/3)`) an entry is a part of a
 /// multi-part episode rather than a place in its season.
 const MAX_PARTS: u32 = 3;
@@ -270,6 +302,9 @@ struct Hit {
     strict: bool,
     /// `n` of the entry's `(<n>/<m>)` counter.
     part: Option<u32>,
+    /// Confirmed only by its runtime and a name unique in the series (see
+    /// [`relaxed`]).
+    by_unique_name: bool,
 }
 
 /// The entry `candidates` that one of `names` has too, without duplicates.
@@ -290,11 +325,16 @@ fn shared_names<'a>(candidates: &[String], names: impl Iterator<Item = &'a Name>
 /// confirmed: by the entry's duration (within [`EPISODE_RUNTIME_TOLERANCE`]
 /// of a known runtime; only where the year could be compared or is known
 /// nowhere, and under a topic with a suffix only when the title's head names
-/// the series), by its `Staffel S` and `(E/N)` (see
-/// [`counter_numbers`]) being the episode's numbers, or by a broadcast up to
-/// [`AIRED_WINDOW_DAYS`] after a first airing. `None` without confirmation,
-/// and whatever else confirms when the duration is outside
-/// [`EPISODE_RUNTIME_VETO`] of every known runtime.
+/// the series), by its counters (`(S26/E13)`, or `Staffel S` and `(E/N)`,
+/// see [`counter_numbers`]) being the episode's numbers, or by a broadcast
+/// from [`PRE_RELEASE_DAYS`] before to [`AIRED_WINDOW_DAYS`] after a first
+/// airing. A rerun without a year (`Siebenschläfer` under `Tatort`) is
+/// confirmed by its duration too when its topic is exactly the series' and
+/// every shared name is one of [`EpisodeFacts::unique_names`]; then the
+/// second value is `true`, and no other entry may carry the name (see
+/// [`alone_with_name`]). `None` without confirmation, and whatever else
+/// confirms when the duration is outside [`EPISODE_RUNTIME_VETO`] of every
+/// known runtime.
 ///
 /// Two-parters: a name and an entry counting different parts never match,
 /// and a part (`(2/2)`) only matches a name without counter by its numbers.
@@ -305,7 +345,7 @@ fn relaxed(
     names: &[Name],
     f: &EpisodeFacts,
     series: &[String],
-) -> Option<Vec<String>> {
+) -> Option<(Vec<String>, bool)> {
     let duration = f64::from(e.duration_secs);
     let runs_within = |tolerance: f64| {
         f.runtime_min.iter().any(|&m| {
@@ -332,14 +372,24 @@ fn relaxed(
     // nowhere, and under a topic with a suffix only when the title's head
     // names the series (`Tatort: X` under `Tatort aus Österreich`, never a
     // `Tatort Syrien` documentary).
+    // A rerun carries no year, but where the series has no other episode of
+    // that name and the entry is listed under the series' own topic, its
+    // duration identifies it as well.
     let year_compared = e.year.is_some() || f.years.is_empty();
-    let own_series = series.contains(&e.key_topic) || head_names_series(title, series);
-    let by_runtime = year_compared && own_series && runs_within(EPISODE_RUNTIME_TOLERANCE);
+    let exact_topic = series.contains(&e.key_topic);
+    let own_series = exact_topic || head_names_series(title, series);
+    let runtime_fits = runs_within(EPISODE_RUNTIME_TOLERANCE);
+    let by_runtime = year_compared && own_series && runtime_fits;
     let by_date = e.aired.is_some_and(|day| {
         f.first_aired.iter().any(|&first| {
+            let from = first.saturating_sub(jiff::Span::new().days(PRE_RELEASE_DAYS));
             let last = first.saturating_add(jiff::Span::new().days(AIRED_WINDOW_DAYS));
-            first <= day && day <= last
+            from <= day && day <= last
         })
     });
-    (by_runtime || by_numbers || by_date).then_some(shared)
+    if by_runtime || by_numbers || by_date {
+        return Some((shared, false));
+    }
+    let name_unique = shared.iter().all(|c| f.unique_names.contains(c));
+    (exact_topic && name_unique && runtime_fits).then_some((shared, true))
 }

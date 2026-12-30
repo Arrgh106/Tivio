@@ -335,3 +335,86 @@ async fn failure_under_one_key_does_not_leak_to_another() {
     let facts = movie_facts(&tmdb(&server, Some("good")), 5005, "de-DE").await;
     assert_eq!(facts.unwrap().titles, vec!["Film"]);
 }
+
+/// A TVDB server whose series `series` lists, in German and English, the
+/// wanted episode 901 (S02E03) named `name` and the other `others`.
+async fn tvdb_server_named(series: u64, name: &str, others: &[&str]) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {"token": "t"}})))
+        .mount(&server)
+        .await;
+    let mut episodes = vec![json!({
+        "id": 901, "seasonNumber": 2, "number": 3, "name": name,
+        "aired": "2025-10-12", "runtime": 90
+    })];
+    for (i, other) in others.iter().enumerate() {
+        episodes.push(json!({
+            "id": 1000 + i, "seasonNumber": 1, "number": i + 1, "name": other,
+            "aired": "1990-03-04"
+        }));
+    }
+    for lang in ["deu", "eng"] {
+        get_json(
+            &server,
+            &format!("/series/{series}/episodes/default/{lang}"),
+            None,
+            json!({"data": {"episodes": episodes}, "links": {"next": null}}),
+        )
+        .await;
+    }
+    server
+}
+
+#[tokio::test]
+async fn tvdb_names_no_other_episode_carries_are_unique() {
+    let tmdb_srv = MockServer::start().await;
+    let c = creds();
+    let name = "Winkler & Schnabel - 19 - Siebenschläfer";
+    // Only other names: unique.
+    let srv = tvdb_server_named(8001, name, &["Team - 1 - Anders", "Sieben"]).await;
+    let client = tvdb(&srv);
+    let facts = episode_facts(
+        &tmdb(&tmdb_srv, None),
+        Some((&client, &c)),
+        &request(None, Some(8001)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        facts.unique_names,
+        vec!["winkler schnabel 19 siebenschlafer", "siebenschlafer"]
+    );
+    // Another episode of the same core name (an old Tatort "Siebenschläfer"):
+    // not unique.
+    let srv = tvdb_server_named(8002, name, &["Team - 210 - Siebenschläfer"]).await;
+    let client = tvdb(&srv);
+    let facts = episode_facts(
+        &tmdb(&tmdb_srv, None),
+        Some((&client, &c)),
+        &request(None, Some(8002)),
+    )
+    .await
+    .unwrap();
+    assert!(facts.unique_names.is_empty(), "{:?}", facts.unique_names);
+    let srv = tvdb_server_named(8003, name, &["Siebenschläfer"]).await;
+    let client = tvdb(&srv);
+    let facts = episode_facts(
+        &tmdb(&tmdb_srv, None),
+        Some((&client, &c)),
+        &request(None, Some(8003)),
+    )
+    .await
+    .unwrap();
+    assert!(facts.unique_names.is_empty(), "{:?}", facts.unique_names);
+}
+
+#[tokio::test]
+async fn names_are_not_unique_without_tvdb() {
+    let server = tmdb_series_server(8004).await;
+    let facts = episode_facts(&tmdb(&server, Some("k")), None, &request(Some(8004), None))
+        .await
+        .unwrap();
+    assert!(facts.unique_names.is_empty());
+}
