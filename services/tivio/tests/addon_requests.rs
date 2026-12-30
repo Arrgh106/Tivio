@@ -641,10 +641,18 @@ async fn no_entries_when_a_source_fails() {
     assign(&pool, &source, p, "TOK").await;
     set_right(&pool, p, true).await;
     let key = addon_key(&pool, p).await;
-    assert_eq!(
-        streams(&app, &key, "movie", UNKNOWN).await,
-        Vec::<Value>::new()
-    );
+    // No request entries; with nothing to show, "try again" (`503`), not
+    // "nothing".
+    let (status, headers, body) = request(
+        &app,
+        Method::GET,
+        &format!("/addon/{key}/stream/movie/{UNKNOWN}.json"),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(headers[header::RETRY_AFTER], "5");
+    assert!(body.is_empty(), "{body:?}");
 }
 
 #[tokio::test]

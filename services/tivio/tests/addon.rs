@@ -199,6 +199,21 @@ async fn streams(app: &Router, key: &str, kind: &str, id: &str) -> Vec<Value> {
     body["streams"].as_array().unwrap().clone()
 }
 
+/// The stream list of `id` is `503` with `Retry-After: 5` and no body: some
+/// source gave no answer in time and none had anything.
+async fn assert_retry_later(app: &Router, key: &str, kind: &str, id: &str) {
+    let (status, headers, body) = request(
+        app,
+        Method::GET,
+        &format!("/addon/{key}/stream/{kind}/{id}.json"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body:?}");
+    assert_eq!(headers[header::RETRY_AFTER], "5");
+    assert_addon_headers(&headers);
+    assert!(body.is_empty(), "{body:?}");
+}
+
 fn assert_addon_headers(h: &HeaderMap) {
     assert_eq!(h[header::CACHE_CONTROL], "no-store");
     assert_eq!(h[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
@@ -294,7 +309,8 @@ async fn private_source_of_account_is_not_queried() {
     assign(&pool, &s, p, "TOK-A", 0).await;
     let key = addon_key(&pool, p).await;
 
-    assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
+    // The blocked source gives no answer: "try again", never its streams.
+    assert_retry_later(&app, &key, "movie", "tt0133093").await;
     assert!(
         server.received_requests().await.unwrap().is_empty(),
         "a blocked source reached the server"
@@ -606,6 +622,40 @@ async fn slow_source_does_not_block() {
     );
 }
 
+/// The only source is too slow and nothing else answers: `503` with
+/// `Retry-After` (not an empty list the app would take for "nothing"); once
+/// it answers in time, its streams.
+#[tokio::test]
+async fn slow_only_source_answers_retry_later() {
+    let Some((url, pool, app)) = setup("slow_only_source_answers_retry_later").await else {
+        return;
+    };
+    let (a, _) = common::create_user(&url).await;
+    let slow = MockServer::start().await;
+    mount_plex_index(&slow, "TOK-L", Duration::ZERO).await;
+    plex_api("/library/metadata/501", "TOK-L")
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(fixture("movie_detail.json"))
+                .set_delay(Duration::from_secs(10)),
+        )
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&slow)
+        .await;
+    mount_plex_detail(&slow, "TOK-L", fixture("movie_detail.json"), Duration::ZERO).await;
+    let source = plex_source(&pool, a, "langsam", &slow).await;
+    let p = profile(a, 1);
+    assign(&pool, &source, p, "TOK-L", 0).await;
+    let key = addon_key(&pool, p).await;
+    // Builds the index; every source answered, nobody has it: a real "nothing".
+    assert!(streams(&app, &key, "movie", "tt0000001").await.is_empty());
+
+    assert_retry_later(&app, &key, "movie", "tt0133093").await;
+    let list = streams(&app, &key, "movie", "tt0133093").await;
+    assert_eq!(list.len(), 2, "{list:?}");
+}
+
 /// Right after a start or a new assignment the index may still be building;
 /// the first request then waits for it instead of giving up after 3 s.
 #[tokio::test]
@@ -660,10 +710,10 @@ async fn failing_index_keeps_short_timeout() {
     assign(&pool, &source, p, "TOK", 0).await;
     let key = addon_key(&pool, p).await;
 
-    // first build fails at once
-    assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
+    // first build fails at once: no answer, so "try again" (not "nothing")
+    assert_retry_later(&app, &key, "movie", "tt0133093").await;
     let started = Instant::now();
-    assert!(streams(&app, &key, "movie", "tt0133093").await.is_empty());
+    assert_retry_later(&app, &key, "movie", "tt0133093").await;
     let elapsed = started.elapsed();
     assert!(elapsed >= Duration::from_millis(2900), "{elapsed:?}");
     assert!(elapsed < Duration::from_millis(3600), "{elapsed:?}");
@@ -2056,8 +2106,27 @@ async fn tvdb_step_counts_into_the_source_limit() {
         assert!(streams(&app, &key, "movie", "tt0000001").await.is_empty());
         set_tvdb_key(&pool, &KEY, Some("tvdb-key")).await;
         let started = Instant::now();
-        let list = streams(&app, &key, "series", "tt0903747:2:5").await;
+        let (status, _, body) = request(
+            &app,
+            Method::GET,
+            &format!("/addon/{key}/stream/series/tt0903747:2:5.json"),
+        )
+        .await;
         let elapsed = started.elapsed();
+        // Too slow and nothing else: `503`, "try again".
+        let list = match status {
+            StatusCode::SERVICE_UNAVAILABLE => Vec::new(),
+            _ => serde_json::from_slice::<Value>(&body).unwrap()["streams"]
+                .as_array()
+                .unwrap()
+                .clone(),
+        };
+        let expected = if served == 0 {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(status, expected, "{case}");
         set_tvdb_key(&pool, &KEY, None).await;
         assert!(elapsed < Duration::from_millis(3300), "{case}: {elapsed:?}");
         assert!(
@@ -2160,7 +2229,8 @@ async fn library_does_not_wait_for_the_mediathek_mapping() {
         .unwrap();
     let key = addon_key(&pool, p).await;
     // Builds the index first, so only the by-id step and the detail count.
-    assert!(streams(&app, &key, "movie", "tt0000001").await.is_empty());
+    // (The Mediathek asks the slow TMDB: cut off, so "try again".)
+    assert_retry_later(&app, &key, "movie", "tt0000001").await;
     set_tvdb_key(&pool, &KEY, Some("tvdb-key")).await;
     let started = Instant::now();
     let list = streams(&app, &key, "series", "tt0903747:tvdb:3004").await;

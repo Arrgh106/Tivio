@@ -166,6 +166,13 @@ Bedeutung nie, weder mit der Reihenfolge noch mit dem Absender.
   S0E7, gezeigt als DVD S10E21, hat nur „Folge 21 anfragen“ und fragt bei
   Sonarr S0E7 an. Für Folgen, die es nur in DVD- oder absoluter Reihenfolge
   gibt, entfallen die Einträge.
+- Eine leere Liste, während eine Abfrage abgebrochen wurde (TVDB oder eine
+  Quelle zu langsam, etwa direkt nach einem Neustart des Servers), ist
+  **503** mit `Retry-After: <Sekunden>` (derzeit 5) und leerem Inhalt, nicht
+  `{"streams": []}`: Ladezustand zeigen, `Retry-After` Sekunden warten und
+  einmal erneut fragen; erst wenn auch das scheitert, „keine Streams“
+  zeigen. Siehe
+  [Stream-Fehler](/Tivio/de/reference/app-contract-teil-c/#stream-fehler).
 - **Alt:** `tt…:S:E` bleibt wie bisher und bedeutet immer Ausstrahlung. Es wird
   nicht umgedeutet.
 - Nicht gültig: `tvdb:<Serie>` ohne `:tvdb:<Folge>`. (`tmdb:…:tvdb:…` ist seit

@@ -1,7 +1,9 @@
 //! Stremio add-on endpoints (spec 7.5), called by the Nuvio apps:
 //!
 //! - `GET /addon/{key}/manifest.json`
-//! - `GET /addon/{key}/stream/{type}/{id}.json`
+//! - `GET /addon/{key}/stream/{type}/{id}.json`; `503` with `Retry-After`
+//!   when the list would be empty while some lookup or source was cut off
+//!   by its time limit or failed (it goes on in the background)
 //! - `GET /addon/{key}/meta/movie/{id}.json` (TMDB's details, see
 //!   [`crate::movie_meta`]) and `GET /addon/{key}/meta/series/{id}.json`
 //!   (TVDB's episode list in the library's order, see
@@ -481,7 +483,7 @@ async fn stream(
     Path((key, kind, id)): Path<(String, String, String)>,
     connect: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
-) -> Json<Value> {
+) -> Response {
     let peer = connect.map(|Extension(ConnectInfo(peer))| peer);
     let page = id.strip_suffix(".json").and_then(|id| {
         let wanted = match crate::series_meta_tmdb::parse_video_id(id) {
@@ -490,13 +492,49 @@ async fn stream(
         };
         Some((format!("{kind}/{id}"), wanted))
     });
-    let streams = match page {
-        Some((title, wanted)) => {
-            streams_for_key(&state, &key, &title, wanted, (&headers, peer)).await
-        }
-        None => Vec::new(),
+    let Some((title, wanted)) = page else {
+        return Json(json!({ "streams": [] })).into_response();
     };
-    Json(json!({ "streams": streams }))
+    // Some lookup ran past its time limit (or a source gave no answer):
+    // an empty list then means "not known yet", not "nothing".
+    let (streams, cut_off) = CUT_OFF
+        .scope(std::cell::Cell::new(false), async {
+            let streams = streams_for_key(&state, &key, &title, wanted, (&headers, peer)).await;
+            (streams, CUT_OFF.with(std::cell::Cell::get))
+        })
+        .await;
+    if streams.is_empty() && cut_off {
+        tracing::info!(media = %title, "Add-on: keine Streams, Antwort unvollständig, 503");
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(
+                header::RETRY_AFTER,
+                HeaderValue::from_static(STREAM_RETRY_AFTER),
+            )],
+        )
+            .into_response();
+    }
+    Json(json!({ "streams": streams })).into_response()
+}
+
+/// `Retry-After` (seconds) of a stream list that came out empty because some
+/// lookup or source was cut off by its time limit (or failed): what was cut
+/// off goes on in the background, the next request usually has it. As
+/// [`META_RETRY_AFTER`].
+const STREAM_RETRY_AFTER: &str = META_RETRY_AFTER;
+
+tokio::task_local! {
+    /// Set while a stream list is built ([`stream`]): `true` once some step
+    /// was cut off by its time limit or a source gave no answer
+    /// ([`note_cut_off`]).
+    static CUT_OFF: std::cell::Cell<bool>;
+}
+
+/// Notes that the stream list being built is incomplete: a lookup ran past
+/// its time limit, or a source gave no answer. Does nothing outside a
+/// stream request (meta, availability checks, background work).
+pub(crate) fn note_cut_off() {
+    let _ = CUT_OFF.try_with(|c| c.set(true));
 }
 
 /// The device behind an add-on request from `peer` (through
@@ -651,6 +689,9 @@ async fn streams_for_key(
     search
         .drop_blocked(state, device_address(state, headers, peer))
         .await;
+    if !search.all_answered {
+        note_cut_off();
+    }
     let nothing_found = search.all_answered && !search.found();
     // Assignments come in profile order; within a source, best quality first.
     let mut streams: Vec<Value> = search
@@ -1061,8 +1102,10 @@ async fn with_tvdb_ids(
         ),
     )
     .await
-    .ok()
-    .flatten();
+    .unwrap_or_else(|_| {
+        note_cut_off();
+        None
+    });
     let Some(found) = found else {
         return media.clone();
     };
@@ -1228,6 +1271,7 @@ async fn resolve_by_id(
     let resolved = tokio::time::timeout_at(deadline.into(), steps)
         .await
         .unwrap_or_else(|_| {
+            note_cut_off();
             tracing::debug!("Folgen-Kennung: Auflösung zu langsam");
             ByIdLookup::unresolved(media)
         });
@@ -1419,6 +1463,7 @@ async fn with_tmdb_mapping(
     match tokio::time::timeout_at(input.until.into(), steps).await {
         Ok(out) => Arc::new(out),
         Err(_) => {
+            note_cut_off();
             tracing::debug!("Folgen-Kennung: TMDB-Zuordnung zu langsam");
             resolved
         }
@@ -1671,6 +1716,7 @@ async fn lookup(
         // "nothing found", never "no answer" (that would hide the request
         // entries and another source's hit).
         Err(_) if a.source.kind == SourceType::Mediathek => {
+            note_cut_off();
             tracing::debug!(%source_id, "Add-on: Mediathek zu langsam, nichts gefunden");
             SourceAnswer::Streams(Vec::new())
         }

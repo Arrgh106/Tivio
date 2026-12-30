@@ -220,6 +220,25 @@ Es gibt zwei Arten von Serienantworten. Die App unterscheidet sie an
 - Bei 404 nimmt die App ihr nächstes `meta`-Add-on, falls sie noch eines hat;
   mit `only_tivio` hat sie keines und zeigt schlicht „keine Details“.
 
+### Stream-Fehler
+
+- **200** mit der Liste: Eine Quelle hat den Titel, oder es gibt
+  Anfrage-Einträge; auch wenn eine andere Quelle ausgefallen oder zu langsam
+  war.
+- **200** `{"streams": []}`: Alle Quellen haben rechtzeitig geantwortet und
+  keine hat den Titel (und es gibt keine Anfrage-Einträge). Das ist ein
+  echtes „nichts“.
+- **503 Service Unavailable** mit `Retry-After: <Sekunden>` (derzeit 5) und
+  leerem Inhalt: Die Liste wäre leer **und** ein Schritt wurde abgebrochen
+  oder ist gescheitert (eine Quelle hat nicht rechtzeitig geantwortet, oder
+  TVDB/TMDB war für die Zuordnung der Folge zu langsam, typisch direkt nach
+  einem Neustart des Servers). Die Suche läuft im Hintergrund weiter; eine
+  Anfrage nach `Retry-After` bekommt meist die Streams.
+- Bei 503 zeigt die App einen Ladezustand, wartet `Retry-After` Sekunden und
+  fragt denselben `stream` noch einmal. Erst wenn das wieder scheitert, geht
+  sie vor wie bei einer leeren Liste („keine Streams“); sie merkt sich die
+  503 nicht als „keine Streams“.
+
 ## Katalog
 
 `GET /addon/{key}/catalog/{type}/{id}.json` und
@@ -527,7 +546,9 @@ leerem Inhalt.
 | `meta` Serie mit TVDB-Liste | TVDB-Zugang entfernt | letzte TVDB-Liste (7 Tage), sonst TMDBs Liste |
 | `subtitles` | alles | 200 `{"subtitles": []}` oder die letzte gute Liste |
 | alle drei | Eimer leer | 429 + `Retry-After` |
-| `stream` | alles | 200 `{"streams": []}` (wie bisher) |
+| `stream` | alle Quellen haben geantwortet, keine hat ihn | 200 `{"streams": []}` |
+| `stream` | Liste leer, eine Quelle oder Abfrage gescheitert oder zu langsam | 503 + `Retry-After` |
+| `stream` | unbekannter Schlüssel, ungültige ID | 200 `{"streams": []}` |
 
 Die Zwischenspeicher liegen im Arbeitsspeicher des Servers: Nach einem
 Neustart bauen die ersten Anfragen die Listen neu auf (die erste Seite einer
@@ -601,3 +622,5 @@ der Betreiber hat es so entschieden:
    nutzen“ immer ausblenden.
 8. 429 und `Retry-After` beachten; eine leere Katalogliste nie als Fehler
    werten.
+   Bei einer `stream`-503 `Retry-After` abwarten und einmal erneut fragen,
+   bevor „keine Streams“ erscheint.
